@@ -1,0 +1,497 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Signed-in Google user profile document",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "email": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Set with FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Set with FieldValue.serverTimestamp()" }
+      },
+      "required": ["name", "email", "createdAt", "updatedAt"]
+    },
+    "Membership": {
+      "title": "Membership",
+      "description": "Maps authenticated user UID to their pharmacy tenant and role",
+      "type": "object",
+      "properties": {
+        "memberUid": { "type": "string" },
+        "email": { "type": "string" },
+        "name": { "type": "string" },
+        "role": { "type": "string", "enum": ["OWNER", "MANAGER", "STAFF"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE", "REVOKED"] },
+        "tenantId": { "type": "string" },
+        "joinedAt": { "type": "string", "format": "date-time", "description": "Set with FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Set with FieldValue.serverTimestamp()" }
+      },
+      "required": ["memberUid", "email", "name", "role", "status", "tenantId", "joinedAt", "updatedAt"]
+    },
+    "Tenant": {
+      "title": "Tenant",
+      "description": "Pharmacy business entity owned by an authenticated user with daily sales telemetry and subscription status",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "name": { "type": "string" },
+        "legalName": { "type": "string" },
+        "phone": { "type": "string" },
+        "email": { "type": "string" },
+        "address": { "type": "string" },
+        "gstin": { "type": "string" },
+        "status": { "type": "string", "enum": ["ACTIVE", "SUSPENDED", "ARCHIVED"] },
+        "archivedAt": { "type": "string", "format": "date-time" },
+        "todaySalesTotal": { "type": "number" },
+        "todaySalesCount": { "type": "integer" },
+        "todaySalesDate": { "type": "string" },
+        "totalSalesCount": { "type": "integer" },
+        "lastSaleAt": { "type": "string", "format": "date-time" },
+        "lastActivityType": { "type": "string" },
+        "lastActivityDetails": { "type": "string" },
+        "lastActivityAt": { "type": "string", "format": "date-time" },
+        "subscriptionStatus": { "type": "string", "enum": ["TRIAL", "PAID", "EXPIRED"] },
+        "subscriptionPlan": { "type": "string", "enum": ["TRIAL", "MONTHLY", "QUARTERLY", "YEARLY"] },
+        "subscriptionFee": { "type": "number" },
+        "trialEndsAt": { "type": "integer" },
+        "subscriptionExpiresAt": { "type": "integer" },
+        "lastPaymentAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Set with FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Set with FieldValue.serverTimestamp()" }
+      },
+      "required": ["ownerUid", "name", "status", "createdAt", "updatedAt"]
+    },
+    "SubscriptionPayment": {
+      "title": "SubscriptionPayment",
+      "description": "Platform subscription fee payment receipt recorded by platform admin",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "tenantId": { "type": "string" },
+        "storeName": { "type": "string" },
+        "plan": { "type": "string", "enum": ["TRIAL", "MONTHLY", "QUARTERLY", "YEARLY"] },
+        "amount": { "type": "number" },
+        "paymentMethod": { "type": "string" },
+        "reference": { "type": "string" },
+        "periodDays": { "type": "integer" },
+        "newExpiresAt": { "type": "integer" },
+        "recordedBy": { "type": "string" },
+        "notes": { "type": "string" },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "tenantId", "storeName", "plan", "amount", "paymentMethod", "periodDays", "recordedBy", "timestamp"]
+    },
+    "StoreSettings": {
+      "title": "StoreSettings",
+      "description": "Store configuration, tax rate, invoice prefix, and low-stock threshold",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "storeName": { "type": "string" },
+        "legalName": { "type": "string" },
+        "phone": { "type": "string" },
+        "email": { "type": "string" },
+        "address": { "type": "string" },
+        "gstin": { "type": "string" },
+        "invoicePrefix": { "type": "string" },
+        "taxRate": { "type": "number" },
+        "lowStockThreshold": { "type": "integer" },
+        "gstEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "storeName", "invoicePrefix", "taxRate", "lowStockThreshold", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Pharmacy medicine catalog item",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "name": { "type": "string" },
+        "code": { "type": "string" },
+        "hsnCode": { "type": "string" },
+        "genericName": { "type": "string" },
+        "category": { "type": "string" },
+        "manufacturer": { "type": "string" },
+        "unit": { "type": "string" },
+        "purchasePrice": { "type": "number" },
+        "sellingPrice": { "type": "number" },
+        "reorderLevel": { "type": "integer" },
+        "taxRate": { "type": "number" },
+        "totalStock": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "name", "purchasePrice", "sellingPrice", "reorderLevel", "taxRate", "totalStock", "createdAt", "updatedAt"]
+    },
+    "Batch": {
+      "title": "Batch",
+      "description": "Medicine stock batch with expiry and pricing",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "productId": { "type": "string" },
+        "batchNumber": { "type": "string" },
+        "expiryDate": { "type": "integer" },
+        "purchasePrice": { "type": "number" },
+        "sellingPrice": { "type": "number" },
+        "quantity": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "productId", "batchNumber", "expiryDate", "purchasePrice", "sellingPrice", "quantity", "createdAt", "updatedAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Customer Khata ledger account",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "name": { "type": "string" },
+        "phone": { "type": "string" },
+        "email": { "type": "string" },
+        "address": { "type": "string" },
+        "balance": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "name", "balance", "createdAt", "updatedAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Distributor / supplier account",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "name": { "type": "string" },
+        "phone": { "type": "string" },
+        "email": { "type": "string" },
+        "address": { "type": "string" },
+        "gstin": { "type": "string" },
+        "balance": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "name", "balance", "createdAt", "updatedAt"]
+    },
+    "Sale": {
+      "title": "Sale",
+      "description": "POS customer sale invoice",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "invoiceNumber": { "type": "string" },
+        "customerId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "items": { "type": "array" },
+        "taxType": { "type": "string", "enum": ["INTRA_STATE", "INTER_STATE", "NO_GST"] },
+        "taxableAmount": { "type": "number" },
+        "cgstAmount": { "type": "number" },
+        "sgstAmount": { "type": "number" },
+        "igstAmount": { "type": "number" },
+        "totalTax": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "amountPaid": { "type": "number" },
+        "paymentMethod": { "type": "string" },
+        "status": { "type": "string", "enum": ["COMPLETED", "RETURNED", "CANCELLED"] },
+        "createdBy": { "type": "string" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "invoiceNumber", "customerName", "totalAmount", "amountPaid", "paymentMethod", "status", "timestamp"]
+    },
+    "Purchase": {
+      "title": "Purchase",
+      "description": "Inward distributor stock purchase bill",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "invoiceNumber": { "type": "string" },
+        "supplierId": { "type": "string" },
+        "supplierName": { "type": "string" },
+        "purchaseDate": { "type": "integer" },
+        "items": { "type": "array" },
+        "taxType": { "type": "string", "enum": ["INTRA_STATE", "INTER_STATE", "NO_GST"] },
+        "taxableAmount": { "type": "number" },
+        "cgstAmount": { "type": "number" },
+        "sgstAmount": { "type": "number" },
+        "igstAmount": { "type": "number" },
+        "totalTax": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "amountPaid": { "type": "number" },
+        "outstanding": { "type": "number" },
+        "paymentStatus": { "type": "string", "enum": ["UNPAID", "PARTIAL", "PAID"] },
+        "paymentMethod": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "invoiceNumber", "supplierName", "purchaseDate", "totalAmount", "amountPaid", "outstanding", "paymentStatus", "paymentMethod", "timestamp"]
+    },
+    "CustomerPayment": {
+      "title": "CustomerPayment",
+      "description": "Payment collected from customer against Khata dues",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "customerId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "amount": { "type": "number" },
+        "paymentMethod": { "type": "string" },
+        "reference": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "customerId", "customerName", "amount", "paymentMethod", "timestamp"]
+    },
+    "SupplierPayment": {
+      "title": "SupplierPayment",
+      "description": "Payment settled to distributor against purchase bills",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "supplierId": { "type": "string" },
+        "supplierName": { "type": "string" },
+        "purchaseId": { "type": "string" },
+        "amount": { "type": "number" },
+        "paymentMethod": { "type": "string" },
+        "reference": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "supplierId", "supplierName", "amount", "paymentMethod", "timestamp"]
+    },
+    "SalesReturn": {
+      "title": "SalesReturn",
+      "description": "Customer sales return and refund record",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "saleId": { "type": "string" },
+        "invoiceNumber": { "type": "string" },
+        "customerId": { "type": "string" },
+        "items": { "type": "array" },
+        "totalRefund": { "type": "number" },
+        "reason": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "saleId", "totalRefund", "reason", "timestamp"]
+    },
+    "PurchaseReturn": {
+      "title": "PurchaseReturn",
+      "description": "Supplier purchase return record",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "purchaseId": { "type": "string" },
+        "supplierId": { "type": "string" },
+        "items": { "type": "array" },
+        "totalAmount": { "type": "number" },
+        "reason": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "purchaseId", "totalAmount", "reason", "timestamp"]
+    },
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "Pharmacy store team member entry",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "tenantId": { "type": "string" },
+        "email": { "type": "string" },
+        "name": { "type": "string" },
+        "role": { "type": "string", "enum": ["OWNER", "MANAGER", "STAFF"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE", "REVOKED"] },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "tenantId", "email", "name", "role", "status", "joinedAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Operational audit log entry",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "action": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "targetTenant": { "type": "string" },
+        "referenceId": { "type": "string" },
+        "details": { "type": "string" },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "action", "actorUid", "targetTenant", "details", "timestamp"]
+    },
+    "SubscriptionConfig": {
+      "title": "SubscriptionConfig",
+      "description": "Global platform subscription pricing (Monthly/Yearly), durations, and custom UPI QR image",
+      "type": "object",
+      "properties": {
+        "monthlyFee": { "type": "number" },
+        "monthlyDays": { "type": "integer" },
+        "yearlyFee": { "type": "number" },
+        "yearlyDays": { "type": "integer" },
+        "defaultTrialDays": { "type": "integer" },
+        "qrImageBase64": { "type": "string" },
+        "paymentNote": { "type": "string" },
+        "updatedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["monthlyFee", "monthlyDays", "yearlyFee", "yearlyDays", "updatedAt"]
+    },
+    "PaymentProofRequest": {
+      "title": "PaymentProofRequest",
+      "description": "Store owner submitted UPI payment screenshot proof awaiting Admin verification",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string" },
+        "storeName": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "submittedByUid": { "type": "string" },
+        "submittedByName": { "type": "string" },
+        "submittedByEmail": { "type": "string" },
+        "plan": { "type": "string", "enum": ["MONTHLY", "YEARLY"] },
+        "amount": { "type": "number" },
+        "periodDays": { "type": "integer" },
+        "utrReference": { "type": "string" },
+        "notes": { "type": "string" },
+        "screenshotBase64": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "adminNote": { "type": "string" },
+        "reviewedBy": { "type": "string" },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "reviewedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["tenantId", "storeName", "ownerUid", "submittedByUid", "submittedByEmail", "plan", "amount", "periodDays", "screenshotBase64", "status", "submittedAt"]
+    },
+    "SupportThread": {
+      "title": "SupportThread",
+      "description": "Two-way support conversation thread between a pharmacy store and Platform Admin",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string" },
+        "storeName": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "ownerEmail": { "type": "string" },
+        "status": { "type": "string", "enum": ["OPEN", "RESOLVED"] },
+        "lastMessageText": { "type": "string" },
+        "lastSenderRole": { "type": "string", "enum": ["STORE", "ADMIN"] },
+        "lastHasImage": { "type": "boolean" },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "unreadByAdminCount": { "type": "integer" },
+        "unreadByStoreCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["tenantId", "storeName", "ownerUid", "status", "lastMessageText", "lastSenderRole", "lastHasImage", "lastMessageAt", "unreadByAdminCount", "unreadByStoreCount", "createdAt", "updatedAt"]
+    },
+    "SupportMessage": {
+      "title": "SupportMessage",
+      "description": "Individual chat message with optional compressed screenshot inside a SupportThread",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderEmail": { "type": "string" },
+        "senderRole": { "type": "string", "enum": ["STORE", "ADMIN"] },
+        "text": { "type": "string" },
+        "imageBase64": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["tenantId", "ownerUid", "senderUid", "senderEmail", "senderRole", "text", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user profile"
+    },
+    "/memberships/{userId}": {
+      "schema": { "$ref": "#/entities/Membership" },
+      "description": "User-to-tenant membership mapping"
+    },
+    "/tenants/{tenantId}": {
+      "schema": { "$ref": "#/entities/Tenant" },
+      "description": "Pharmacy tenant document"
+    },
+    "/tenants/{tenantId}/subscription_payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/SubscriptionPayment" },
+      "description": "Platform subscription fee payment receipts"
+    },
+    "/tenants/{tenantId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/StoreSettings" },
+      "description": "Store settings document"
+    },
+    "/tenants/{tenantId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Medicine catalog items"
+    },
+    "/tenants/{tenantId}/batches/{batchId}": {
+      "schema": { "$ref": "#/entities/Batch" },
+      "description": "Medicine stock batches"
+    },
+    "/tenants/{tenantId}/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Customer Khata accounts"
+    },
+    "/tenants/{tenantId}/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/Supplier" },
+      "description": "Medicine suppliers and distributors"
+    },
+    "/tenants/{tenantId}/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/Sale" },
+      "description": "POS sale invoices"
+    },
+    "/tenants/{tenantId}/purchases/{purchaseId}": {
+      "schema": { "$ref": "#/entities/Purchase" },
+      "description": "Inward supplier purchase invoices"
+    },
+    "/tenants/{tenantId}/customer_payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/CustomerPayment" },
+      "description": "Customer due payment receipts"
+    },
+    "/tenants/{tenantId}/supplier_payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/SupplierPayment" },
+      "description": "Supplier payment settlements"
+    },
+    "/tenants/{tenantId}/sales_returns/{returnId}": {
+      "schema": { "$ref": "#/entities/SalesReturn" },
+      "description": "Customer sales returns"
+    },
+    "/tenants/{tenantId}/purchase_returns/{returnId}": {
+      "schema": { "$ref": "#/entities/PurchaseReturn" },
+      "description": "Supplier purchase returns"
+    },
+    "/tenants/{tenantId}/staff/{memberId}": {
+      "schema": { "$ref": "#/entities/StaffMember" },
+      "description": "Pharmacy staff roster"
+    },
+    "/tenants/{tenantId}/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Pharmacy operational audit logs"
+    },
+    "/platform_config/{configId}": {
+      "schema": { "$ref": "#/entities/SubscriptionConfig" },
+      "description": "Global Admin subscription fee and QR code configuration"
+    },
+    "/payment_proofs/{proofId}": {
+      "schema": { "$ref": "#/entities/PaymentProofRequest" },
+      "description": "Submitted UPI payment screenshot proofs for Admin verification"
+    },
+    "/support_threads/{tenantId}": {
+      "schema": { "$ref": "#/entities/SupportThread" },
+      "description": "Per-store support conversation threads with status and unread counters"
+    },
+    "/support_threads/{tenantId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/SupportMessage" },
+      "description": "Individual messages and error screenshot attachments in a store support thread"
+    }
+  }
+}

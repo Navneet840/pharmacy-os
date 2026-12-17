@@ -1,0 +1,45 @@
+/** @type {import('tailwindcss').Config} */
+export default {
+  content: ['./index.html', './src/**/*.{js,ts,jsx,tsx}'],
+  theme: {
+    extend: {
+      colors: {
+        mineral: {
+          bg: '#E7EEEB',
+          ink: '#101915',
+          primary: '#0B5E46',
+          'primary-dark': '#073A2B',
+          'primary-container': '#D5EBE2',
+          'on-primary-container': '#063628',
+          surface: '#FFFFFF',
+          'surface-variant': '#DCE6E1',
+          well: '#F1F6F3',
+          muted: '#47554F',
+          outline: '#BFCBC5',
+          'outline-subtle': '#D5E0DB',
+          'outline-strong': '#8FA39A',
+          'hero-start': '#0E6B50',
+          'hero-end': '#063D2D',
+          'hero-border': '#218768',
+          success: '#15803D',
+          'success-bg': '#DCFCE7',
+          warning: '#B45309',
+          'warning-bg': '#FEF3C7',
+          error: '#B91C1C',
+          'error-bg': '#FEE2E2',
+          'billing-bg': '#E4EEF9',
+          'billing-ink': '#153B6B',
+          'purchase-bg': '#FEF0DF',
+          'purchase-ink': '#6B3404',
+          'customer-bg': '#ECE7FE',
+          'customer-ink': '#3E2280',
+        },
+      },
+      fontFamily: {
+        sans: ['"Plus Jakarta Sans"', '"Inter"', 'system-ui', '-apple-system', 'sans-serif'],
+        mono: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'monospace'],
+      },
+    },
+  },
+  plugins: [],
+};
