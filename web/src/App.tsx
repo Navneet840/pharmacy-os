@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { Loader2 } from 'lucide-react';
@@ -10,7 +10,7 @@ import {
   signInWithGoogleSecure,
   signOutCleanly,
 } from './lib/firebase';
-import { friendlyErrorMessage } from './lib/security';
+import { formatINR, friendlyErrorMessage } from './lib/security';
 import { mapMembership, mapTenant } from './services/mappers';
 import {
   checkIsPlatformAdmin,
@@ -47,7 +47,7 @@ import {
   type SupportThread,
 } from './types/models';
 import { ImageLightbox, MineralCard, ToastBanner, primaryBtnClass } from './components/UiPrimitives';
-import { SidebarLayout } from './components/SidebarLayout';
+import { SidebarLayout, type QuickSearchItem } from './components/SidebarLayout';
 import {
   CreateStoreOnboardingPage,
   FirebaseConfigMissingPage,
@@ -313,6 +313,57 @@ export function App() {
     return () => window.clearInterval(id);
   }, [authState.kind]);
 
+  const storeQuickItems = useMemo<QuickSearchItem[]>(() => {
+    const navItems: QuickSearchItem[] = [
+      { id: 'nav-dash', group: 'Page', title: 'Dashboard', subtitle: 'Today revenue, expiry & counter overview', onSelect: () => setStoreTab('dashboard') },
+      { id: 'nav-pos', group: 'Page', title: 'Billing POS', subtitle: 'Create GST sale invoice & FEFO cart', onSelect: () => setStoreTab('billing') },
+      { id: 'nav-stock', group: 'Page', title: 'Stock & Batches', subtitle: 'Manage medicines, batches & reorder levels', onSelect: () => setStoreTab('stock') },
+      { id: 'nav-pur', group: 'Page', title: 'Purchases', subtitle: 'Record distributor bill & stock inward', onSelect: () => setStoreTab('purchases') },
+      { id: 'nav-cust', group: 'Page', title: 'Customers & Khata', subtitle: 'Pending receivables & collections', onSelect: () => setStoreTab('customers') },
+      { id: 'nav-supp', group: 'Page', title: 'Suppliers', subtitle: 'Distributor dues & payouts', onSelect: () => setStoreTab('suppliers') },
+      { id: 'nav-ret', group: 'Page', title: 'Returns', subtitle: 'Customer & distributor returns', onSelect: () => setStoreTab('returns') },
+      { id: 'nav-rep', group: 'Page', title: 'Reports & GST', subtitle: 'GSTR-1 HSN, sales register & CSV export', onSelect: () => setStoreTab('reports') },
+      { id: 'nav-set', group: 'Page', title: 'Settings & Plan', subtitle: 'Store GSTIN, staff roster & UPI renewal', onSelect: () => setStoreTab('settings') },
+      { id: 'nav-sup', group: 'Page', title: 'Support Chat', subtitle: 'Message Platform Admin with screenshots', onSelect: () => setStoreTab('support') },
+    ];
+    const medItems: QuickSearchItem[] = products.slice(0, 60).map((p) => ({
+      id: `med-${p.id}`,
+      group: 'Medicine',
+      title: p.name,
+      subtitle: `${p.genericName || p.category} • HSN ${p.hsnCode || '3004'}`,
+      badge: `${p.totalStock} in stock`,
+      onSelect: () => setStoreTab('stock'),
+    }));
+    const custItems: QuickSearchItem[] = customers.slice(0, 40).map((c) => ({
+      id: `cust-${c.id}`,
+      group: 'Customer',
+      title: c.name,
+      subtitle: c.phone || 'Khata customer',
+      badge: c.balance > 0 ? `Due ${formatINR(c.balance, false)}` : 'Clear',
+      onSelect: () => setStoreTab('customers'),
+    }));
+    const invItems: QuickSearchItem[] = sales.slice(0, 25).map((s) => ({
+      id: `sale-${s.id}`,
+      group: 'Invoice',
+      title: `${s.invoiceNumber} — ${s.customerName}`,
+      subtitle: `${s.items.length} items • ${s.paymentMethod}`,
+      badge: formatINR(s.totalAmount, false),
+      onSelect: () => setStoreTab('reports'),
+    }));
+    return [...navItems, ...medItems, ...custItems, ...invItems];
+  }, [customers, products, sales]);
+
+  const adminQuickItems = useMemo<QuickSearchItem[]>(
+    () => [
+      { id: 'adm-ov', group: 'Admin', title: 'Fleet Overview', subtitle: 'Revenue metrics & 6-month trend', onSelect: () => setAdminTab('overview') },
+      { id: 'adm-st', group: 'Admin', title: 'Pharmacies', subtitle: 'Inspect stores, pause/activate or adjust trials', onSelect: () => setAdminTab('stores') },
+      { id: 'adm-pr', group: 'Admin', title: 'Payment Proofs', subtitle: 'Approve UPI screenshots & edit plan pricing', onSelect: () => setAdminTab('proofs') },
+      { id: 'adm-rv', group: 'Admin', title: 'Revenue Ledger', subtitle: 'Filter subscription collections & export CSV', onSelect: () => setAdminTab('revenue') },
+      { id: 'adm-sp', group: 'Admin', title: 'Support Inbox', subtitle: 'Reply to store owners & resolve tickets', onSelect: () => setAdminTab('support') },
+    ],
+    [],
+  );
+
   const handleSignIn = async () => {
     setAuthError(null);
     try {
@@ -396,6 +447,7 @@ export function App() {
             setStoreTab('settings');
           }}
           onSignOut={handleSignOut}
+          quickSearchItems={adminQuickItems}
         >
           <AdminConsolePage
             activeTab={adminTab}
@@ -514,6 +566,7 @@ export function App() {
         adminUnreadSupport={adminSupportThreads.filter((t) => t.unreadByAdminCount > 0).length}
         onOpenRenewal={() => setStoreTab('settings')}
         onSignOut={handleSignOut}
+        quickSearchItems={storeQuickItems}
       >
         {storeTab === 'dashboard' ? (
           <DashboardPage

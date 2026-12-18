@@ -10,6 +10,8 @@ import {
   inputClass,
   labelClass,
   primaryBtnClass,
+  tableBodyRowClass,
+  tableHeadRowClass,
 } from '../components/UiPrimitives';
 
 interface DraftPurchaseLine {
@@ -183,7 +185,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
             </button>
           </div>
 
-          {/* Lines Table */}
+          {/* Lines */}
           <div className="space-y-2.5">
             {lines.map((line, idx) => (
               <div
@@ -306,37 +308,54 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
         </form>
       </MineralCard>
 
-      {/* Recent Purchases History */}
-      <MineralCard className="xl:col-span-5 p-5 space-y-3">
-        <h3 className="text-base font-extrabold text-mineral-ink">Recent Purchase Bills ({purchases.length})</h3>
-        <div className="space-y-2.5 max-h-[640px] overflow-y-auto pr-1">
-          {purchases.map((p) => (
-            <div key={p.id} className="rounded-xl border border-mineral-outline-subtle bg-mineral-well/65 p-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <span className="font-mono text-xs font-bold text-mineral-primary">{p.invoiceNumber}</span>
-                  <div className="text-sm font-bold text-mineral-ink">{p.supplierName}</div>
-                </div>
-                <StatusBadge
-                  label={p.paymentStatus}
-                  tone={p.paymentStatus === 'PAID' ? 'success' : p.paymentStatus === 'PARTIAL' ? 'warning' : 'error'}
-                />
-              </div>
-              <div className="mt-1.5 flex items-center justify-between text-xs text-mineral-muted">
-                <span>
-                  {formatDate(p.purchaseDate)} • {p.items.length} batches
-                </span>
-                <span className="font-extrabold text-mineral-ink tabular-nums">
-                  {formatINR(p.totalAmount)} {p.outstanding > 0 ? `(Due ${formatINR(p.outstanding)})` : ''}
-                </span>
-              </div>
-            </div>
-          ))}
+      {/* Recent Purchases History Desktop Table */}
+      <MineralCard className="xl:col-span-5 overflow-hidden">
+        <div className="border-b border-mineral-outline-subtle px-5 py-4 flex items-center justify-between">
+          <h3 className="text-sm font-extrabold text-mineral-ink">Recent Purchase Bills ({purchases.length})</h3>
+        </div>
+        <div className="max-h-[640px] overflow-y-auto overflow-x-auto">
           {purchases.length === 0 ? (
-            <div className="rounded-xl border border-mineral-outline-subtle bg-mineral-well p-6 text-center text-xs text-mineral-muted">
+            <div className="p-8 text-center text-xs text-mineral-muted">
               No inward stock purchases recorded yet.
             </div>
-          ) : null}
+          ) : (
+            <table className="w-full text-xs">
+              <thead className="sticky top-0 z-10">
+                <tr className={tableHeadRowClass}>
+                  <th className="px-4 py-2.5">Bill / Supplier</th>
+                  <th className="px-3 py-2.5">Status</th>
+                  <th className="px-4 py-2.5 text-right">Amount</th>
+                </tr>
+              </thead>
+              <tbody>
+                {purchases.map((p) => (
+                  <tr key={p.id} className={tableBodyRowClass}>
+                    <td className="px-4 py-2.5">
+                      <div className="font-mono font-bold text-mineral-primary">{p.invoiceNumber}</div>
+                      <div className="font-bold text-mineral-ink">{p.supplierName}</div>
+                      <div className="text-[11px] text-mineral-muted">
+                        {formatDate(p.purchaseDate)} • {p.items.length} batches
+                      </div>
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <StatusBadge
+                        label={p.paymentStatus}
+                        tone={p.paymentStatus === 'PAID' ? 'success' : p.paymentStatus === 'PARTIAL' ? 'warning' : 'error'}
+                      />
+                    </td>
+                    <td className="px-4 py-2.5 text-right tabular-nums">
+                      <div className="font-extrabold text-mineral-ink">{formatINR(p.totalAmount)}</div>
+                      {p.outstanding > 0 ? (
+                        <div className="text-[11px] font-bold text-mineral-warning">
+                          Due {formatINR(p.outstanding)}
+                        </div>
+                      ) : null}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
         </div>
       </MineralCard>
     </div>

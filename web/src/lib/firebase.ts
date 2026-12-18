@@ -89,8 +89,20 @@ export const NAMED_DATABASE_ID =
   import.meta.env.VITE_FIREBASE_DATABASE_ID ||
   'ai-studio-android-pharmacy-6ec00167-252e-4594-9ae5-6311726a623c';
 
+function cleanEnvVal(v: string | undefined): string {
+  return (v || '').trim().replace(/^["',]+|["',]+$/g, '').trim();
+}
+
+const envApiKey = cleanEnvVal(import.meta.env.VITE_FIREBASE_API_KEY);
+const envAppId = cleanEnvVal(import.meta.env.VITE_FIREBASE_APP_ID);
+
+export const buildEnvStatus = {
+  hasApiKey: Boolean(envApiKey),
+  hasAppId: Boolean(envAppId),
+};
+
 const firebaseConfig = {
-  apiKey: (import.meta.env.VITE_FIREBASE_API_KEY || runtimeSaved?.apiKey || '').trim(),
+  apiKey: envApiKey || runtimeSaved?.apiKey || '',
   authDomain: (
     import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || 'pharmacyos-7955d.firebaseapp.com'
   ).trim(),
@@ -101,7 +113,7 @@ const firebaseConfig = {
   messagingSenderId: (
     import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || LOCKED_SENDER_ID
   ).trim(),
-  appId: (import.meta.env.VITE_FIREBASE_APP_ID || runtimeSaved?.appId || '').trim(),
+  appId: envAppId || runtimeSaved?.appId || '',
 };
 
 export const isFirebaseConfigured = Boolean(

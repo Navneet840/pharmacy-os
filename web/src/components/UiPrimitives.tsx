@@ -9,8 +9,8 @@ export const MineralCard: React.FC<{
 }> = ({ children, className = '', onClick }) => (
   <div
     onClick={onClick}
-    className={`rounded-2xl border border-mineral-outline bg-white shadow-[0_1px_3px_rgba(16,25,21,0.06)] ${
-      onClick ? 'cursor-pointer transition hover:border-mineral-outline-strong' : ''
+    className={`rounded-2xl border border-mineral-outline bg-white shadow-[0_1px_2px_rgba(16,25,21,0.06),0_6px_18px_rgba(11,94,70,0.04)] ${
+      onClick ? 'cursor-pointer transition duration-150 hover:border-mineral-outline-strong hover:shadow-md' : ''
     } ${className}`}
   >
     {children}
@@ -22,10 +22,22 @@ export const HeroEmeraldCard: React.FC<{
   className?: string;
 }> = ({ children, className = '' }) => (
   <div
-    className={`rounded-2xl border border-mineral-hero-border bg-gradient-to-br from-mineral-hero-start to-mineral-hero-end text-white shadow-sm ${className}`}
+    className={`relative overflow-hidden rounded-2xl border border-mineral-hero-border bg-gradient-to-br from-mineral-hero-start via-[#0A5942] to-mineral-hero-end text-white shadow-[0_10px_28px_rgba(7,58,43,0.22)] ${className}`}
   >
     {children}
   </div>
+);
+
+export const KbdHint: React.FC<{ keys: string; dark?: boolean }> = ({ keys, dark = false }) => (
+  <kbd
+    className={`hidden sm:inline-flex items-center rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none ${
+      dark
+        ? 'border-white/25 bg-white/10 text-white/90'
+        : 'border-mineral-outline bg-mineral-well text-mineral-muted'
+    }`}
+  >
+    {keys}
+  </kbd>
 );
 
 export const MetricWell: React.FC<{
@@ -36,19 +48,19 @@ export const MetricWell: React.FC<{
   className?: string;
 }> = ({ label, value, sub, tone = 'default', className = '' }) => {
   const toneClasses: Record<string, string> = {
-    default: 'bg-mineral-well border-mineral-outline-subtle text-mineral-ink',
-    success: 'bg-mineral-success-bg/70 border-mineral-success/30 text-mineral-success',
-    warning: 'bg-mineral-warning-bg/70 border-mineral-warning/30 text-mineral-warning',
-    error: 'bg-mineral-error-bg/70 border-mineral-error/30 text-mineral-error',
-    billing: 'bg-mineral-billing-bg border-mineral-billing-ink/20 text-mineral-billing-ink',
-    purchase: 'bg-mineral-purchase-bg border-mineral-purchase-ink/20 text-mineral-purchase-ink',
-    customer: 'bg-mineral-customer-bg border-mineral-customer-ink/20 text-mineral-customer-ink',
+    default: 'bg-mineral-well border-mineral-outline text-mineral-ink',
+    success: 'bg-mineral-success-bg/75 border-mineral-success/30 text-mineral-success',
+    warning: 'bg-mineral-warning-bg/80 border-mineral-warning/35 text-mineral-warning',
+    error: 'bg-mineral-error-bg/80 border-mineral-error/35 text-mineral-error',
+    billing: 'bg-mineral-billing-bg border-mineral-billing-ink/25 text-mineral-billing-ink',
+    purchase: 'bg-mineral-purchase-bg border-mineral-purchase-ink/25 text-mineral-purchase-ink',
+    customer: 'bg-mineral-customer-bg border-mineral-customer-ink/25 text-mineral-customer-ink',
   };
   return (
-    <div className={`rounded-xl border px-3.5 py-2.5 ${toneClasses[tone]} ${className}`}>
-      <div className="text-[11px] font-semibold uppercase tracking-wider opacity-80">{label}</div>
-      <div className="mt-0.5 text-lg font-bold tabular-nums leading-tight">{value}</div>
-      {sub ? <div className="mt-0.5 text-xs opacity-80">{sub}</div> : null}
+    <div className={`rounded-xl border px-3.5 py-3 ${toneClasses[tone]} ${className}`}>
+      <div className="text-[11px] font-bold uppercase tracking-wider opacity-80">{label}</div>
+      <div className="mt-1 text-xl font-extrabold tabular-nums leading-tight">{value}</div>
+      {sub ? <div className="mt-0.5 text-[11px] font-medium opacity-80">{sub}</div> : null}
     </div>
   );
 };
@@ -69,7 +81,7 @@ export const StatusBadge: React.FC<{
   };
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold tracking-tight ${map[tone]}`}
+      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold tracking-tight whitespace-nowrap ${map[tone]}`}
     >
       {label}
     </span>
@@ -87,7 +99,7 @@ export const Modal: React.FC<{
   if (!open) return null;
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px] no-print"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px] no-print"
       onClick={onClose}
     >
       <div
@@ -96,7 +108,7 @@ export const Modal: React.FC<{
       >
         <div className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-mineral-outline-subtle bg-white px-5 py-4">
           <div>
-            <h3 className="text-base font-bold text-mineral-ink">{title}</h3>
+            <h3 className="text-base font-extrabold text-mineral-ink">{title}</h3>
             {subtitle ? <p className="mt-0.5 text-xs text-mineral-muted">{subtitle}</p> : null}
           </div>
           <button
@@ -196,10 +208,16 @@ export const ToastBanner: React.FC<{
 export const inputClass =
   'w-full rounded-xl border border-mineral-outline bg-white px-3.5 py-2.5 text-sm text-mineral-ink placeholder:text-mineral-muted/60 focus:border-mineral-primary focus:outline-none focus:ring-2 focus:ring-mineral-primary/20';
 
-export const labelClass = 'block text-xs font-bold uppercase tracking-wide text-mineral-muted mb-1';
+export const labelClass = 'block text-[11px] font-bold uppercase tracking-wide text-mineral-muted mb-1';
 
 export const primaryBtnClass =
   'inline-flex items-center justify-center gap-2 rounded-xl bg-mineral-primary px-4 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-mineral-primary-dark disabled:cursor-not-allowed disabled:opacity-50';
 
 export const secondaryBtnClass =
-  'inline-flex items-center justify-center gap-2 rounded-xl border border-mineral-outline bg-white px-3.5 py-2 text-sm font-semibold text-mineral-ink transition hover:bg-mineral-well disabled:cursor-not-allowed disabled:opacity-50';
+  'inline-flex items-center justify-center gap-2 rounded-xl border border-mineral-outline bg-white px-3.5 py-2 text-sm font-semibold text-mineral-ink transition hover:bg-mineral-well hover:border-mineral-outline-strong disabled:cursor-not-allowed disabled:opacity-50';
+
+export const tableHeadRowClass =
+  'border-b border-mineral-outline bg-mineral-well/90 text-left text-[11px] font-extrabold uppercase tracking-wider text-mineral-muted';
+
+export const tableBodyRowClass =
+  'border-b border-mineral-outline-subtle transition hover:bg-mineral-well/55';

@@ -64,6 +64,8 @@ import {
   labelClass,
   primaryBtnClass,
   secondaryBtnClass,
+  tableBodyRowClass,
+  tableHeadRowClass,
 } from '../components/UiPrimitives';
 
 interface AdminConsolePageProps {
@@ -434,47 +436,76 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
             </button>
           </div>
 
-          <div className="space-y-2.5">
-            {filteredStores.map((s) => {
-              const due = getStoreDueSummary(s);
-              return (
-                <MineralCard key={s.tenantId} className="p-4 flex flex-wrap items-center justify-between gap-3">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-extrabold text-mineral-ink">{s.name}</span>
-                      <StatusBadge
-                        label={s.status}
-                        tone={s.status === 'ACTIVE' ? 'success' : s.status === 'SUSPENDED' ? 'error' : 'neutral'}
-                      />
-                      <StatusBadge
-                        label={due.isFeeDue ? 'FEE DUE' : `${s.subscriptionPlan} (${s.subscriptionStatus})`}
-                        tone={due.isFeeDue ? 'warning' : 'billing'}
-                      />
-                    </div>
-                    <div className="mt-1 text-xs text-mineral-muted">
-                      {s.ownerEmail} • Today: {formatINR(s.todaySalesTotal, false)} ({s.todaySalesCount} bills) • Exp{' '}
-                      {formatDate(due.effectiveExpiryAt)}
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button type="button" onClick={() => openStoreDetail(s)} className={secondaryBtnClass}>
-                      <Eye className="h-4 w-4 text-mineral-primary" /> Inspect &amp; Manage
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveChatTenantId(s.tenantId);
-                        onSelectTab('support');
-                      }}
-                      className={secondaryBtnClass}
-                    >
-                      Chat
-                    </button>
-                  </div>
-                </MineralCard>
-              );
-            })}
-          </div>
+          <MineralCard className="overflow-hidden">
+            <div className="overflow-x-auto">
+              {filteredStores.length === 0 ? (
+                <div className="p-8 text-center text-xs text-mineral-muted">No pharmacy stores match this filter.</div>
+              ) : (
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className={tableHeadRowClass}>
+                      <th className="px-4 py-3">Pharmacy &amp; Owner</th>
+                      <th className="px-3 py-3">Status</th>
+                      <th className="px-3 py-3">Plan &amp; Expiry</th>
+                      <th className="px-3 py-3 text-right">Today Sales</th>
+                      <th className="px-4 py-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredStores.map((s) => {
+                      const due = getStoreDueSummary(s);
+                      return (
+                        <tr key={s.tenantId} className={tableBodyRowClass}>
+                          <td className="px-4 py-3">
+                            <div className="text-sm font-extrabold text-mineral-ink">{s.name}</div>
+                            <div className="text-[11px] text-mineral-muted">{s.ownerEmail}</div>
+                          </td>
+                          <td className="px-3 py-3">
+                            <StatusBadge
+                              label={s.status}
+                              tone={s.status === 'ACTIVE' ? 'success' : s.status === 'SUSPENDED' ? 'error' : 'neutral'}
+                            />
+                          </td>
+                          <td className="px-3 py-3">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <StatusBadge
+                                label={due.isFeeDue ? 'FEE DUE' : `${s.subscriptionPlan} (${s.subscriptionStatus})`}
+                                tone={due.isFeeDue ? 'warning' : 'billing'}
+                              />
+                              <span className="text-[11px] text-mineral-muted">
+                                Exp {formatDate(due.effectiveExpiryAt)}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="px-3 py-3 text-right tabular-nums">
+                            <div className="font-extrabold text-mineral-ink">{formatINR(s.todaySalesTotal, false)}</div>
+                            <div className="text-[11px] text-mineral-muted">{s.todaySalesCount} bills</div>
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button type="button" onClick={() => openStoreDetail(s)} className={secondaryBtnClass}>
+                                <Eye className="h-3.5 w-3.5 text-mineral-primary" /> Inspect
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveChatTenantId(s.tenantId);
+                                  onSelectTab('support');
+                                }}
+                                className={secondaryBtnClass}
+                              >
+                                Chat
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </MineralCard>
         </div>
       ) : null}
 

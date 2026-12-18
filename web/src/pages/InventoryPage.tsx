@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Plus, Search, SlidersHorizontal, PackagePlus, Edit3, Loader2 } from 'lucide-react';
+import { Plus, Search, SlidersHorizontal, PackagePlus, Edit3, Loader2, ChevronDown, ChevronRight } from 'lucide-react';
 import { PHARMA_HSN_PRESETS } from '../lib/gstEngine';
 import { loadMedicineDictionary, searchCatalogForForm, type DictionaryMedicine } from '../lib/medicineDictionary';
 import { formatDate, formatINR, friendlyErrorMessage } from '../lib/security';
@@ -19,6 +19,8 @@ import {
   labelClass,
   primaryBtnClass,
   secondaryBtnClass,
+  tableBodyRowClass,
+  tableHeadRowClass,
 } from '../components/UiPrimitives';
 
 interface InventoryPageProps {
@@ -239,7 +241,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
 
   return (
     <div className="space-y-5">
-      <div className="grid sm:grid-cols-4 gap-3">
+      <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <MetricWell label="Catalog Medicines" value={products.length} tone="billing" />
         <MetricWell label="Total Units" value={totalUnits} tone="default" />
         <MetricWell label="Est. Cost Valuation" value={formatINR(stockValue, false)} tone="success" />
@@ -290,102 +292,147 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
         </button>
       </MineralCard>
 
-      <div className="space-y-3">
-        {filteredProducts.map((p) => {
-          const pBatches = batchesByProduct.get(p.id) || [];
-          const expanded = expandedProductId === p.id;
-          const isLow = p.totalStock <= (p.reorderLevel || settings.lowStockThreshold || 10);
-          return (
-            <MineralCard key={p.id} className="p-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div
-                  className="min-w-0 flex-1 cursor-pointer"
-                  onClick={() => setExpandedProductId(expanded ? null : p.id)}
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-extrabold text-mineral-ink">{p.name}</span>
-                    <StatusBadge
-                      label={p.totalStock <= 0 ? 'OUT OF STOCK' : `${p.totalStock} units`}
-                      tone={p.totalStock <= 0 ? 'error' : isLow ? 'warning' : 'success'}
-                    />
-                    <StatusBadge label={`HSN ${p.hsnCode || '3004'} • ${p.taxRate}% GST`} tone="neutral" />
-                  </div>
-                  <div className="mt-1 text-xs text-mineral-muted">
-                    {p.genericName || 'No salt info'} • {p.manufacturer || p.category} • Buy {formatINR(p.purchasePrice)}{' '}
-                    / MRP {formatINR(p.sellingPrice)}
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setBatchModalProduct(p);
-                      setBNo(`BAT-${String(Date.now()).slice(-4)}`);
-                      setBBuy(String(p.purchasePrice));
-                      setBSell(String(p.sellingPrice));
-                      setBQty('20');
-                      setBExpiry('');
-                    }}
-                    className={secondaryBtnClass}
-                  >
-                    <PackagePlus className="h-4 w-4 text-mineral-primary" /> Add Batch
-                  </button>
-                  <button type="button" onClick={() => openEditProduct(p)} className={secondaryBtnClass}>
-                    <Edit3 className="h-4 w-4" /> Edit
-                  </button>
-                </div>
-              </div>
-
-              {expanded ? (
-                <div className="mt-3 border-t border-mineral-outline-subtle pt-3 space-y-2">
-                  <div className="text-xs font-bold uppercase text-mineral-muted">
-                    Batches ({pBatches.length})
-                  </div>
-                  {pBatches.length === 0 ? (
-                    <div className="text-xs text-mineral-muted">No batches recorded yet.</div>
-                  ) : (
-                    <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                      {pBatches.map((b) => (
-                        <div
-                          key={b.id}
-                          className="rounded-xl border border-mineral-outline bg-mineral-well p-3 flex items-center justify-between gap-2"
+      {/* Dense Desktop Stock Register Table */}
+      <MineralCard className="overflow-hidden">
+        <div className="overflow-x-auto">
+          {filteredProducts.length === 0 ? (
+            <div className="p-10 text-center text-sm text-mineral-muted">No medicines match this filter.</div>
+          ) : (
+            <table className="w-full text-xs">
+              <thead>
+                <tr className={tableHeadRowClass}>
+                  <th className="px-4 py-3">Medicine &amp; Salt</th>
+                  <th className="px-3 py-3">HSN / GST</th>
+                  <th className="px-3 py-3">Batches</th>
+                  <th className="px-3 py-3 text-right">Stock</th>
+                  <th className="px-3 py-3 text-right">Buy / MRP</th>
+                  <th className="px-4 py-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredProducts.map((p) => {
+                  const pBatches = batchesByProduct.get(p.id) || [];
+                  const expanded = expandedProductId === p.id;
+                  const isLow = p.totalStock <= (p.reorderLevel || settings.lowStockThreshold || 10);
+                  return (
+                    <React.Fragment key={p.id}>
+                      <tr className={tableBodyRowClass}>
+                        <td
+                          className="px-4 py-3 cursor-pointer"
+                          onClick={() => setExpandedProductId(expanded ? null : p.id)}
                         >
-                          <div>
-                            <div className="font-mono text-xs font-bold text-mineral-ink">{b.batchNumber}</div>
-                            <div className="text-[11px] text-mineral-muted">
-                              Exp: {formatDate(b.expiryDate)} • MRP {formatINR(b.sellingPrice)}
+                          <div className="flex items-center gap-2">
+                            {expanded ? (
+                              <ChevronDown className="h-4 w-4 text-mineral-primary shrink-0" />
+                            ) : (
+                              <ChevronRight className="h-4 w-4 text-mineral-muted shrink-0" />
+                            )}
+                            <div>
+                              <div className="text-sm font-extrabold text-mineral-ink">{p.name}</div>
+                              <div className="text-[11px] text-mineral-muted">
+                                {p.genericName || 'No salt info'} • {p.manufacturer || p.category}
+                              </div>
                             </div>
-                            <div className="text-xs font-bold text-mineral-primary mt-0.5">Qty: {b.quantity}</div>
                           </div>
+                        </td>
+                        <td className="px-3 py-3 font-mono text-mineral-muted">
+                          <div>{p.hsnCode || '3004'}</div>
+                          <div className="text-[11px]">{p.taxRate}% GST</div>
+                        </td>
+                        <td className="px-3 py-3">
                           <button
                             type="button"
-                            onClick={() => {
-                              setAdjustTarget({ product: p, batch: b });
-                              setAdjDelta('0');
-                              setAdjReason('Physical recount');
-                            }}
-                            className="rounded-lg border border-mineral-outline bg-white p-2 text-mineral-ink hover:border-mineral-primary"
-                            title="Adjust quantity"
+                            onClick={() => setExpandedProductId(expanded ? null : p.id)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-mineral-outline bg-mineral-well px-2.5 py-1 text-[11px] font-bold text-mineral-ink hover:border-mineral-primary"
                           >
-                            <SlidersHorizontal className="h-3.5 w-3.5" />
+                            {pBatches.length} {pBatches.length === 1 ? 'batch' : 'batches'}
                           </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ) : null}
-            </MineralCard>
-          );
-        })}
+                        </td>
+                        <td className="px-3 py-3 text-right">
+                          <StatusBadge
+                            label={p.totalStock <= 0 ? 'OUT OF STOCK' : `${p.totalStock} ${p.unit}`}
+                            tone={p.totalStock <= 0 ? 'error' : isLow ? 'warning' : 'success'}
+                          />
+                        </td>
+                        <td className="px-3 py-3 text-right tabular-nums">
+                          <div className="font-bold text-mineral-ink">{formatINR(p.sellingPrice)}</div>
+                          <div className="text-[11px] text-mineral-muted">Buy {formatINR(p.purchasePrice)}</div>
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setBatchModalProduct(p);
+                                setBNo(`BAT-${String(Date.now()).slice(-4)}`);
+                                setBBuy(String(p.purchasePrice));
+                                setBSell(String(p.sellingPrice));
+                                setBQty('20');
+                                setBExpiry('');
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-mineral-outline bg-white px-2.5 py-1.5 text-xs font-semibold text-mineral-ink hover:border-mineral-primary hover:bg-mineral-well"
+                            >
+                              <PackagePlus className="h-3.5 w-3.5 text-mineral-primary" /> Batch
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditProduct(p)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-mineral-outline bg-white px-2.5 py-1.5 text-xs font-semibold text-mineral-ink hover:border-mineral-primary hover:bg-mineral-well"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" /> Edit
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
 
-        {filteredProducts.length === 0 ? (
-          <MineralCard className="p-8 text-center text-sm text-mineral-muted">
-            No medicines match this filter.
-          </MineralCard>
-        ) : null}
-      </div>
+                      {expanded ? (
+                        <tr className="border-b border-mineral-outline bg-mineral-well/70">
+                          <td colSpan={6} className="px-6 py-3">
+                            {pBatches.length === 0 ? (
+                              <div className="text-xs text-mineral-muted">No batches recorded yet for {p.name}.</div>
+                            ) : (
+                              <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                                {pBatches.map((b) => (
+                                  <div
+                                    key={b.id}
+                                    className="rounded-xl border border-mineral-outline bg-white p-3 flex items-center justify-between gap-2"
+                                  >
+                                    <div>
+                                      <div className="font-mono text-xs font-bold text-mineral-ink">{b.batchNumber}</div>
+                                      <div className="text-[11px] text-mineral-muted">
+                                        Exp: {formatDate(b.expiryDate)} • MRP {formatINR(b.sellingPrice)}
+                                      </div>
+                                      <div className="text-xs font-bold text-mineral-primary mt-0.5 tabular-nums">
+                                        Qty: {b.quantity}
+                                      </div>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setAdjustTarget({ product: p, batch: b });
+                                        setAdjDelta('0');
+                                        setAdjReason('Physical recount');
+                                      }}
+                                      className="rounded-lg border border-mineral-outline bg-mineral-well p-2 text-mineral-ink hover:border-mineral-primary"
+                                      title="Adjust quantity"
+                                    >
+                                      <SlidersHorizontal className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      ) : null}
+                    </React.Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </MineralCard>
 
       {/* Add / Edit Medicine Modal */}
       <Modal

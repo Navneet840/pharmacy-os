@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
   Plus,
@@ -31,6 +31,7 @@ import {
   type StoreSettings,
 } from '../types/models';
 import {
+  KbdHint,
   MineralCard,
   Modal,
   StatusBadge,
@@ -38,6 +39,8 @@ import {
   labelClass,
   primaryBtnClass,
   secondaryBtnClass,
+  tableBodyRowClass,
+  tableHeadRowClass,
 } from '../components/UiPrimitives';
 
 interface CartRow {
@@ -91,6 +94,7 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
 
   // Printable Receipt modal
   const [receiptSale, setReceiptSale] = useState<Sale | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     loadMedicineDictionary().then(setDictionary);
@@ -117,7 +121,7 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
     if (!query.trim()) {
       return products
         .filter((p) => p.totalStock > 0)
-        .slice(0, 12)
+        .slice(0, 18)
         .map((p) => ({
           kind: 'STORE' as const,
           product: p,
@@ -126,7 +130,7 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
           matchHint: 'In Stock',
         }));
     }
-    return searchForCounter(dictionary, products, batches, query, 16);
+    return searchForCounter(dictionary, products, batches, query, 20);
   }, [batches, dictionary, products, query]);
 
   const addProductToCart = (product: Product, preferredBatch?: Batch) => {
@@ -259,6 +263,39 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
     }
   };
 
+  // Desktop counter keyboard shortcuts (F2 / / -> focus search, F8 -> checkout)
+  const checkoutRef = useRef(handleCheckout);
+  checkoutRef.current = handleCheckout;
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (quickStockEntry || receiptSale) return;
+      const activeTag = (document.activeElement?.tagName || '').toLowerCase();
+      const inInput = activeTag === 'input' || activeTag === 'textarea' || activeTag === 'select';
+
+      if (e.key === 'F2' || (e.key === '/' && !inInput && !e.ctrlKey && !e.metaKey)) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      } else if (e.key === 'F8') {
+        e.preventDefault();
+        checkoutRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [quickStockEntry, receiptSale]);
+
+  const handleSearchEnter = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter') return;
+    const firstStoreHit = searchResults.find((h) => h.kind === 'STORE' && h.product.totalStock > 0);
+    if (firstStoreHit && firstStoreHit.kind === 'STORE') {
+      e.preventDefault();
+      addProductToCart(firstStoreHit.product);
+      setQuery('');
+    }
+  };
+
   const handleQuickStockConfirm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!quickStockEntry || qsSaving) return;
@@ -317,113 +354,156 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
   return (
     <div className="space-y-5">
       <div className="grid xl:grid-cols-12 gap-5 items-start">
-        {/* Left: Medicine Counter Search */}
+        {/* Left: Medicine Counter Search & Table */}
         <div className="xl:col-span-7 space-y-4">
-          <MineralCard className="p-4 space-y-3">
-            <div className="relative">
-              <Search className="absolute left-3.5 top-3 h-4 w-4 text-mineral-muted" />
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search brand, salt, HSN, batch or 250k+ Indian medicine catalog..."
-                className="w-full rounded-xl border border-mineral-outline bg-mineral-well/60 pl-10 pr-4 py-2.5 text-sm font-medium text-mineral-ink focus:border-mineral-primary focus:bg-white focus:outline-none"
-              />
+          <MineralCard className="overflow-hidden">
+            <div className="border-b border-mineral-outline-subtle bg-mineral-well/60 p-4 space-y-2">
+              <div className="relative">
+                <Search className="absolute left-3.5 top-3 h-4 w-4 text-mineral-primary" />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={handleSearchEnter}
+                  placeholder="Search brand, salt, HSN, batch or 250k+ Indian medicine catalog..."
+                  className="w-full rounded-xl border border-mineral-outline bg-white pl-10 pr-24 py-2.5 text-sm font-medium text-mineral-ink focus:border-mineral-primary focus:outline-none focus:ring-2 focus:ring-mineral-primary/20"
+                />
+                <div className="absolute right-2.5 top-2 flex items-center gap-1">
+                  <KbdHint keys="F2" />
+                  <KbdHint keys="Enter" />
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-mineral-muted">
+                <span>Press Enter to instantly add the top in-stock match</span>
+                <span>FEFO batch order: earliest valid expiry selected automatically</span>
+              </div>
             </div>
 
-            <div className="space-y-2 max-h-[520px] overflow-y-auto pr-1">
-              {searchResults.map((hit) => {
-                if (hit.kind === 'STORE') {
-                  const p = hit.product;
-                  const pBatches = batchesByProduct.get(p.id) || [];
-                  const firstBatch = pBatches[0];
-                  const price = firstBatch?.sellingPrice || p.sellingPrice;
-                  return (
-                    <div
-                      key={`store-${p.id}`}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-mineral-outline bg-white p-3 hover:border-mineral-primary/50"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-extrabold text-mineral-ink">{p.name}</span>
-                          <StatusBadge
-                            label={p.totalStock > 0 ? `${p.totalStock} in stock` : 'Out of Stock'}
-                            tone={p.totalStock > 0 ? 'success' : 'error'}
-                          />
-                          <StatusBadge label={`GST ${p.taxRate}%`} tone="neutral" />
-                        </div>
-                        <div className="mt-0.5 text-xs text-mineral-muted truncate">
-                          {p.genericName || p.category} • HSN {p.hsnCode || '3004'}
-                          {firstBatch ? ` • FEFO Batch ${firstBatch.batchNumber} (Exp ${formatDate(firstBatch.expiryDate)})` : ''}
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2.5">
-                        <div className="text-right">
-                          <div className="text-sm font-extrabold tabular-nums text-mineral-ink">{formatINR(price)}</div>
-                          <div className="text-[11px] text-mineral-muted">per {p.unit}</div>
-                        </div>
-                        <button
-                          type="button"
-                          disabled={p.totalStock <= 0}
-                          onClick={() => addProductToCart(p, firstBatch)}
-                          className={primaryBtnClass}
-                        >
-                          <Plus className="h-4 w-4" /> Add
-                        </button>
-                      </div>
-                    </div>
-                  );
-                }
-
-                const e = hit.entry;
-                return (
-                  <div
-                    key={`dict-${e.brandName}-${e.manufacturer}`}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-mineral-outline-strong bg-mineral-well/65 p-3"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-bold text-mineral-ink">{e.brandName}</span>
-                        <StatusBadge label="Catalog" tone="billing" />
-                        <StatusBadge label={hit.matchHint} tone="neutral" />
-                      </div>
-                      <div className="mt-0.5 text-xs text-mineral-muted truncate">
-                        {e.genericSalt} • {e.manufacturer} • HSN {e.hsnCode} ({e.gstRate}% GST)
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setQuickStockEntry(e);
-                        setQsMrp(String(e.indicativeMrp || 50));
-                        setQsQty('20');
-                        setQsBatchNo(`BAT-${String(now).slice(-4)}`);
-                      }}
-                      className={secondaryBtnClass}
-                    >
-                      <Sparkles className="h-3.5 w-3.5 text-mineral-primary" /> Stock &amp; Add
-                    </button>
-                  </div>
-                );
-              })}
-
+            <div className="max-h-[540px] overflow-y-auto overflow-x-auto">
               {searchResults.length === 0 ? (
-                <div className="rounded-xl border border-mineral-outline-subtle bg-mineral-well p-8 text-center text-xs text-mineral-muted">
+                <div className="p-10 text-center text-xs text-mineral-muted">
                   No matching medicines found. Try typing generic salt or brand prefix.
                 </div>
-              ) : null}
+              ) : (
+                <table className="w-full text-xs">
+                  <thead className="sticky top-0 z-10">
+                    <tr className={tableHeadRowClass}>
+                      <th className="px-4 py-2.5">Medicine &amp; Salt</th>
+                      <th className="px-3 py-2.5">Batch / HSN</th>
+                      <th className="px-3 py-2.5 text-right">Stock</th>
+                      <th className="px-3 py-2.5 text-right">Rate</th>
+                      <th className="px-4 py-2.5 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {searchResults.map((hit) => {
+                      if (hit.kind === 'STORE') {
+                        const p = hit.product;
+                        const pBatches = batchesByProduct.get(p.id) || [];
+                        const firstBatch = pBatches[0];
+                        const price = firstBatch?.sellingPrice || p.sellingPrice;
+                        return (
+                          <tr key={`store-${p.id}`} className={tableBodyRowClass}>
+                            <td className="px-4 py-2.5">
+                              <div className="font-extrabold text-mineral-ink text-sm">{p.name}</div>
+                              <div className="text-[11px] text-mineral-muted truncate max-w-[260px]">
+                                {p.genericName || p.category} • {p.taxRate}% GST
+                              </div>
+                            </td>
+                            <td className="px-3 py-2.5">
+                              {firstBatch ? (
+                                <div>
+                                  <div className="font-mono font-bold text-mineral-ink">{firstBatch.batchNumber}</div>
+                                  <div className="text-[11px] text-mineral-muted">
+                                    Exp {formatDate(firstBatch.expiryDate)}
+                                  </div>
+                                </div>
+                              ) : (
+                                <span className="font-mono text-mineral-muted">HSN {p.hsnCode || '3004'}</span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 text-right">
+                              <StatusBadge
+                                label={p.totalStock > 0 ? `${p.totalStock} ${p.unit}` : 'Out'}
+                                tone={p.totalStock > 0 ? 'success' : 'error'}
+                              />
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-extrabold tabular-nums text-mineral-ink">
+                              {formatINR(price)}
+                            </td>
+                            <td className="px-4 py-2.5 text-right">
+                              <button
+                                type="button"
+                                disabled={p.totalStock <= 0}
+                                onClick={() => addProductToCart(p, firstBatch)}
+                                className="inline-flex items-center gap-1 rounded-lg bg-mineral-primary px-3 py-1.5 text-xs font-bold text-white hover:bg-mineral-primary-dark disabled:opacity-45"
+                              >
+                                <Plus className="h-3.5 w-3.5" /> Add
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      }
+
+                      const e = hit.entry;
+                      return (
+                        <tr
+                          key={`dict-${e.brandName}-${e.manufacturer}`}
+                          className="border-b border-mineral-outline-subtle bg-mineral-well/35 hover:bg-mineral-well/70"
+                        >
+                          <td className="px-4 py-2.5">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-bold text-mineral-ink text-sm">{e.brandName}</span>
+                              <StatusBadge label="Catalog" tone="billing" />
+                            </div>
+                            <div className="text-[11px] text-mineral-muted truncate max-w-[260px]">
+                              {e.genericSalt} • {e.manufacturer}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2.5 font-mono text-mineral-muted">
+                            HSN {e.hsnCode} ({e.gstRate}%)
+                          </td>
+                          <td className="px-3 py-2.5 text-right">
+                            <StatusBadge label="Not stocked" tone="neutral" />
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-bold tabular-nums text-mineral-muted">
+                            ~{formatINR(e.indicativeMrp || 50)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setQuickStockEntry(e);
+                                setQsMrp(String(e.indicativeMrp || 50));
+                                setQsQty('20');
+                                setQsBatchNo(`BAT-${String(now).slice(-4)}`);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-mineral-outline bg-white px-2.5 py-1.5 text-xs font-bold text-mineral-ink hover:border-mineral-primary"
+                            >
+                              <Sparkles className="h-3.5 w-3.5 text-mineral-primary" /> Stock &amp; Add
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
             </div>
           </MineralCard>
 
           {/* Quick Re-print Previous Bills */}
           {sales.length > 0 ? (
             <MineralCard className="p-4">
-              <div className="text-xs font-extrabold uppercase tracking-wide text-mineral-muted mb-2.5">
-                Quick Invoice Reprint
+              <div className="flex items-center justify-between mb-2.5">
+                <div className="text-xs font-extrabold uppercase tracking-wide text-mineral-muted">
+                  Quick Invoice Reprint
+                </div>
+                <span className="text-[11px] text-mineral-muted">Click any recent bill to print / save PDF</span>
               </div>
               <div className="flex flex-wrap gap-2">
-                {sales.slice(0, 5).map((s) => (
+                {sales.slice(0, 6).map((s) => (
                   <button
                     key={s.id}
                     type="button"
@@ -431,7 +511,8 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
                     className={secondaryBtnClass}
                   >
                     <Printer className="h-3.5 w-3.5 text-mineral-primary" />
-                    {s.invoiceNumber} • {formatINR(s.totalAmount, false)}
+                    <span className="font-mono font-bold">{s.invoiceNumber}</span>
+                    <span>• {formatINR(s.totalAmount, false)}</span>
                   </button>
                 ))}
               </div>
@@ -440,21 +521,26 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
         </div>
 
         {/* Right: Active Bill Cart & Checkout */}
-        <MineralCard className="xl:col-span-5 p-5 space-y-4 sticky top-20">
+        <MineralCard className="xl:col-span-5 p-5 space-y-4 sticky top-16">
           <div className="flex items-center justify-between border-b border-mineral-outline-subtle pb-3">
             <div className="flex items-center gap-2">
               <ReceiptIndianRupee className="h-5 w-5 text-mineral-primary" />
-              <h2 className="text-base font-extrabold text-mineral-ink">Current Bill ({cart.length})</h2>
+              <h2 className="text-base font-extrabold text-mineral-ink">
+                Current Bill ({cart.reduce((s, c) => s + c.quantity, 0)} qty)
+              </h2>
             </div>
-            {cart.length > 0 ? (
-              <button
-                type="button"
-                onClick={() => setCart([])}
-                className="text-xs font-bold text-mineral-error hover:underline"
-              >
-                Clear Cart
-              </button>
-            ) : null}
+            <div className="flex items-center gap-2">
+              <KbdHint keys="F8 Complete" />
+              {cart.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setCart([])}
+                  className="text-xs font-bold text-mineral-error hover:underline"
+                >
+                  Clear Cart
+                </button>
+              ) : null}
+            </div>
           </div>
 
           {/* Tax Mode Switcher */}
@@ -525,10 +611,10 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
                   key={m}
                   type="button"
                   onClick={() => setPaymentMethod(m)}
-                  className={`rounded-xl border py-1.5 text-xs font-bold ${
+                  className={`rounded-xl border py-1.5 text-xs font-bold transition ${
                     paymentMethod === m
                       ? 'border-mineral-primary bg-mineral-primary-container text-mineral-on-primary-container'
-                      : 'border-mineral-outline bg-white text-mineral-muted'
+                      : 'border-mineral-outline bg-white text-mineral-muted hover:bg-mineral-well'
                   }`}
                 >
                   {m}
@@ -541,18 +627,20 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
           <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
             {cart.length === 0 ? (
               <div className="rounded-xl border border-dashed border-mineral-outline bg-mineral-well/60 p-6 text-center text-xs text-mineral-muted">
-                Tap &ldquo;Add&rdquo; on any medicine to start billing. FEFO batch is picked automatically.
+                Click &ldquo;Add&rdquo; or press <span className="font-mono font-bold">Enter</span> on a medicine to
+                start billing.
               </div>
             ) : (
               cart.map((row) => (
                 <div
                   key={row.key}
-                  className="flex items-center justify-between gap-2 rounded-xl border border-mineral-outline-subtle bg-mineral-well/55 p-2.5"
+                  className="flex items-center justify-between gap-2 rounded-xl border border-mineral-outline-subtle bg-mineral-well/65 p-2.5"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-xs font-extrabold text-mineral-ink">{row.productName}</div>
-                    <div className="text-[11px] text-mineral-muted">
-                      {row.batchNumber} • {formatINR(row.price)} × {row.quantity}
+                    <div className="text-[11px] text-mineral-muted tabular-nums">
+                      {row.batchNumber} • {formatINR(row.price)} ={' '}
+                      <span className="font-bold text-mineral-ink">{formatINR(row.price * row.quantity)}</span>
                     </div>
                   </div>
                   <div className="flex items-center gap-1">
@@ -565,11 +653,21 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
                             .filter((r) => r.quantity > 0),
                         )
                       }
-                      className="flex h-7 w-7 items-center justify-center rounded-lg border border-mineral-outline bg-white"
+                      className="flex h-7 w-7 items-center justify-center rounded-lg border border-mineral-outline bg-white hover:bg-mineral-well"
                     >
                       <Minus className="h-3.5 w-3.5" />
                     </button>
-                    <span className="w-7 text-center text-xs font-bold tabular-nums">{row.quantity}</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={row.maxStock}
+                      value={row.quantity}
+                      onChange={(e) => {
+                        const val = Math.max(1, Math.min(row.maxStock, Math.trunc(Number(e.target.value) || 1)));
+                        setCart((prev) => prev.map((r) => (r.key === row.key ? { ...r, quantity: val } : r)));
+                      }}
+                      className="w-11 rounded-lg border border-mineral-outline bg-white py-1 text-center text-xs font-bold tabular-nums focus:border-mineral-primary focus:outline-none"
+                    />
                     <button
                       type="button"
                       onClick={() =>
@@ -579,14 +677,14 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
                           ),
                         )
                       }
-                      className="flex h-7 w-7 items-center justify-center rounded-lg border border-mineral-outline bg-white"
+                      className="flex h-7 w-7 items-center justify-center rounded-lg border border-mineral-outline bg-white hover:bg-mineral-well"
                     >
                       <Plus className="h-3.5 w-3.5" />
                     </button>
                     <button
                       type="button"
                       onClick={() => setCart((prev) => prev.filter((r) => r.key !== row.key))}
-                      className="ml-1 flex h-7 w-7 items-center justify-center rounded-lg text-mineral-error hover:bg-mineral-error-bg"
+                      className="ml-0.5 flex h-7 w-7 items-center justify-center rounded-lg text-mineral-error hover:bg-mineral-error-bg"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -621,10 +719,28 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
             </div>
           </div>
 
-          <div>
-            <label className={labelClass}>
-              Amount Received (₹) {paymentMethod === 'Dues' ? '(Added to Customer Khata if partial)' : ''}
-            </label>
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className={`${labelClass} mb-0`}>
+                Amount Received (₹) {paymentMethod === 'Dues' ? '(Khata partial)' : ''}
+              </label>
+              <div className="flex gap-1">
+                <button
+                  type="button"
+                  onClick={() => setAmountPaidInput(cartSummary.grossTotal > 0 ? String(cartSummary.grossTotal) : '')}
+                  className="rounded-md border border-mineral-outline bg-mineral-well px-2 py-0.5 text-[10px] font-bold text-mineral-ink hover:border-mineral-primary"
+                >
+                  Exact
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAmountPaidInput('0')}
+                  className="rounded-md border border-mineral-outline bg-mineral-well px-2 py-0.5 text-[10px] font-bold text-mineral-ink hover:border-mineral-primary"
+                >
+                  ₹0 Due
+                </button>
+              </div>
+            </div>
             <input
               type="number"
               step="0.01"
