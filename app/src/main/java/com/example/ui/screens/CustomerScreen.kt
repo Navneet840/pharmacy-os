@@ -53,6 +53,7 @@ import com.example.ui.components.PharmacyWellCard
 import com.example.ui.components.QuickExportBottomSheet
 import com.example.ui.components.SelectableExportTarget
 import com.example.ui.theme.*
+import com.example.util.DuesEngine
 import com.example.util.FeedbackEngine
 import com.example.viewmodel.MutationState
 import kotlinx.coroutines.delay
@@ -74,7 +75,7 @@ fun CustomerScreen(
     mutationState: MutationState,
     onAddCustomer: (name: String, phone: String, email: String, address: String, contactPerson: String, gstin: String, drugLicenseNumber: String, placeOfSupply: String, onSuccess: () -> Unit) -> Unit,
     onUpdateCustomer: (customerId: String, name: String, phone: String, email: String, address: String, contactPerson: String, gstin: String, drugLicenseNumber: String, placeOfSupply: String, onSuccess: () -> Unit) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
-    onRecordPayment: (customerId: String, customerName: String, saleId: String?, amount: Double, paymentMethod: String, reference: String, onSuccess: () -> Unit) -> Unit,
+    onRecordPayment: (customerId: String, customerName: String, customerPhone: String, saleId: String?, amount: Double, paymentMethod: String, reference: String, onSuccess: () -> Unit) -> Unit,
     onNavigateBack: (() -> Unit)? = null,
     onClearMutationState: () -> Unit,
     isExporting: Boolean = false,
@@ -101,8 +102,12 @@ fun CustomerScreen(
         }
     }
 
-    val pendingCustomers = remember(customers) {
-        customers.filter { it.balance >= 0.01 }.sortedByDescending { it.balance }
+    val duesOverview = remember(customers, sales) {
+        DuesEngine.computeDuesOverview(customers, sales)
+    }
+    val knownCustomerIds = remember(customers) { customers.map { it.id }.toSet() }
+    val pendingCustomers = remember(duesOverview) {
+        duesOverview.pendingAccounts.map { it.customer }
     }
 
     val filteredCustomers = remember(customers, pendingCustomers, searchQuery, selectedTab) {
@@ -114,31 +119,22 @@ fun CustomerScreen(
         }
     }
 
-    val unlinkedDueSales = remember(sales, customers) {
-        val knownCustomerIds = customers.map { it.id }.toSet()
-        sales.filter { s ->
-            val due = (s.totalAmount - s.amountPaid).coerceAtLeast(0.0)
-            val hasLinkedCustomer = s.customerId.isNotBlank() && s.customerId in knownCustomerIds
-            !hasLinkedCustomer && due >= 0.01 && s.status != "RETURNED"
-        }.sortedByDescending { it.timestamp }
-    }
+    val unlinkedDueSales = duesOverview.unlinkedDueBills
     val filteredUnlinkedDueSales = remember(unlinkedDueSales, searchQuery) {
         if (searchQuery.isBlank()) unlinkedDueSales
         else unlinkedDueSales.filter {
             it.customerName.contains(searchQuery, ignoreCase = true) ||
+                it.customerPhone.contains(searchQuery, ignoreCase = true) ||
                 it.invoiceNumber.contains(searchQuery, ignoreCase = true)
         }
     }
-    val totalDues = remember(customers, unlinkedDueSales) {
-        customers.sumOf { if (it.balance >= 0.01) it.balance else 0.0 } +
-            unlinkedDueSales.sumOf { (it.totalAmount - it.amountPaid).coerceAtLeast(0.0) }
-    }
+    val totalDues = duesOverview.totalPendingDues
     val animatedTotalDues by animateFloatAsState(
         targetValue = totalDues.toFloat(),
         animationSpec = tween(durationMillis = 450, easing = FastOutSlowInEasing),
         label = "customer_dues_roll"
     )
-    val pendingCount = pendingCustomers.size + unlinkedDueSales.size
+    val pendingCount = duesOverview.totalPendingCount
 
     val selectedCustomer = remember(customers, selectedCustomerId) {
         selectedCustomerId?.let { id -> customers.find { it.id == id } }
@@ -444,7 +440,8 @@ fun CustomerScreen(
                     } else {
                         items(filteredCustomers, key = { it.id }) { cust ->
                             val initial = cust.name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "C"
-                            val hasDue = cust.balance >= 0.01
+                            val effDue = duesOverview.accountByCustomerId[cust.id]?.effectiveDue ?: cust.balance.coerceAtLeast(0.0)
+                            val hasDue = effDue >= 0.01
                             PharmacyCard(
                                 borderColor = if (hasDue) Error.copy(alpha = 0.35f) else Outline,
                                 modifier = Modifier.animateItem(),
@@ -514,7 +511,7 @@ fun CustomerScreen(
 
                                     Column(horizontalAlignment = Alignment.End) {
                                         Text(
-                                            text = "₹${"%,.2f".format(if (hasDue) cust.balance else 0.0)}",
+                                            text = "₹${"%,.2f".format(if (hasDue) effDue else 0.0)}",
                                             style = MaterialTheme.typography.titleMedium,
                                             color = if (hasDue) Error else Success
                                         )
@@ -615,17 +612,13 @@ fun CustomerScreen(
 
     // Live Customer Ledger Detail Sheet
     selectedCustomer?.let { cust ->
-        val custSales = remember(sales, cust.id, cust.name) {
+        val custSales = remember(sales, cust.id, cust.name, cust.phone, knownCustomerIds) {
             sales.filter {
-                it.customerId == cust.id ||
-                    (it.customerId.isBlank() && it.customerName.equals(cust.name, ignoreCase = true))
+                DuesEngine.doesSaleMatchCustomer(it, cust, knownCustomerIds)
             }.sortedByDescending { it.timestamp }
         }
-        val salesDueSum = remember(custSales) {
-            custSales.filter { it.status != "RETURNED" }
-                .sumOf { (it.totalAmount - it.amountPaid).coerceAtLeast(0.0) }
-        }
-        val effectiveBalance = maxOf(cust.balance, salesDueSum)
+        val effectiveBalance = duesOverview.accountByCustomerId[cust.id]?.effectiveDue
+            ?: maxOf(cust.balance.coerceAtLeast(0.0), custSales.sumOf { DuesEngine.getSaleDueAmount(it) })
         val hasDue = effectiveBalance >= 0.01
         val custPays = remember(customerPayments, cust.id, cust.name) {
             customerPayments.filter {
@@ -711,7 +704,7 @@ fun CustomerScreen(
                     Text("No invoices yet", style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
                 } else {
                     custSales.forEach { s ->
-                        val billDue = (s.totalAmount - s.amountPaid).coerceAtLeast(0.0)
+                        val billDue = DuesEngine.getSaleDueAmount(s)
                         Surface(
                             onClick = {
                                 FeedbackEngine.tap()
@@ -736,10 +729,13 @@ fun CustomerScreen(
                                         color = OnSurfaceVariant
                                     )
                                     Text(
-                                        if (billDue > 0.01) "₹${"%,.2f".format(s.totalAmount)} · Due ₹${"%,.0f".format(billDue)}"
-                                        else "₹${"%,.2f".format(s.totalAmount)} · Paid",
+                                        when {
+                                            s.status == "RETURNED" -> "₹${"%,.2f".format(s.totalAmount)} · Returned"
+                                            billDue > 0.01 -> "₹${"%,.2f".format(s.totalAmount)} · Due ₹${"%,.0f".format(billDue)}"
+                                            else -> "₹${"%,.2f".format(s.totalAmount)} · Paid"
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (billDue > 0.01) Error else Success,
+                                        color = if (s.status == "RETURNED") OnSurfaceVariant else if (billDue > 0.01) Error else Success,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                 }
@@ -973,15 +969,9 @@ fun CustomerScreen(
     // Record Payment Sheet
     paymentTargetCustomer?.let { cust ->
         val targetSale = paymentTargetSale
-        val matchingSalesDue = remember(sales, cust.id, cust.name) {
-            sales.filter {
-                it.status != "RETURNED" &&
-                    (it.customerId == cust.id ||
-                        (it.customerId.isBlank() && it.customerName.equals(cust.name, ignoreCase = true)))
-            }.sumOf { (it.totalAmount - it.amountPaid).coerceAtLeast(0.0) }
-        }
-        val effectiveKhataBalance = maxOf(cust.balance, matchingSalesDue)
-        val targetDue = targetSale?.let { (it.totalAmount - it.amountPaid).coerceAtLeast(0.0) } ?: effectiveKhataBalance
+        val effectiveKhataBalance = duesOverview.accountByCustomerId[cust.id]?.effectiveDue
+            ?: cust.balance.coerceAtLeast(0.0)
+        val targetDue = targetSale?.let { DuesEngine.getSaleDueAmount(it) } ?: effectiveKhataBalance
         var payAmount by remember(cust.id, targetSale?.id) { mutableStateOf("%.2f".format(Locale.US, targetDue)) }
         var payMode by remember { mutableStateOf("Cash") }
         var payRef by remember { mutableStateOf("") }
@@ -1007,7 +997,7 @@ fun CustomerScreen(
                         if (amount > 0) {
                             val paidName = cust.name
                             val rem = (effectiveKhataBalance - amount).coerceAtLeast(0.0)
-                            onRecordPayment(cust.id, cust.name, targetSale?.id, amount, payMode, payRef) {
+                            onRecordPayment(cust.id, cust.name, cust.phone, targetSale?.id, amount, payMode, payRef) {
                                 FeedbackEngine.paymentSuccess()
                                 showPaymentDialogForCustomerId = null
                                 paymentTargetSale = null

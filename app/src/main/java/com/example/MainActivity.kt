@@ -68,6 +68,7 @@ import com.example.ui.components.SupportChatDialog
 import com.example.ui.components.TaxInvoiceSheet
 import com.example.ui.screens.*
 import com.example.ui.theme.*
+import com.example.util.DuesEngine
 import com.example.util.FeedbackEngine
 import com.example.util.InvoiceDocumentManager
 import com.example.util.InvoiceKind
@@ -89,7 +90,9 @@ private data class InvoiceSettleTarget(
     val invoiceNumber: String,
     val partyId: String,
     val partyName: String,
-    val outstanding: Double
+    val partyPhone: String = "",
+    val outstanding: Double,
+    val accountTotalDue: Double = outstanding
 )
 
 class MainActivity : ComponentActivity() {
@@ -726,15 +729,35 @@ fun MainAppContent(
                                 )
                             },
                             onCollectSaleDue = { s ->
-                                val due = (s.totalAmount - s.amountPaid).coerceAtLeast(0.0)
-                                invoiceSettleTarget = InvoiceSettleTarget(
-                                    kind = InvoiceKind.SALE,
-                                    docId = s.id,
-                                    invoiceNumber = s.invoiceNumber,
-                                    partyId = s.customerId,
-                                    partyName = s.customerName.ifBlank { "Walk-in Customer" },
-                                    outstanding = due
-                                )
+                                val due = DuesEngine.getSaleDueAmount(s)
+                                if (due >= 0.01) {
+                                    val acctDue = DuesEngine.computeDuesOverview(customers, sales)
+                                        .accountByCustomerId[s.customerId]?.effectiveDue ?: due
+                                    invoiceSettleTarget = InvoiceSettleTarget(
+                                        kind = InvoiceKind.SALE,
+                                        docId = s.id,
+                                        invoiceNumber = s.invoiceNumber,
+                                        partyId = s.customerId,
+                                        partyName = s.customerName.ifBlank { "Walk-in Customer" },
+                                        partyPhone = s.customerPhone,
+                                        outstanding = due,
+                                        accountTotalDue = maxOf(due, acctDue)
+                                    )
+                                }
+                            },
+                            onCollectCustomerDue = { cust, effDue ->
+                                if (effDue >= 0.01) {
+                                    invoiceSettleTarget = InvoiceSettleTarget(
+                                        kind = InvoiceKind.SALE,
+                                        docId = "",
+                                        invoiceNumber = "All Open Dues",
+                                        partyId = cust.id,
+                                        partyName = cust.name.ifBlank { "Walk-in Customer" },
+                                        partyPhone = cust.phone,
+                                        outstanding = effDue,
+                                        accountTotalDue = effDue
+                                    )
+                                }
                             }
                         )
                     }
@@ -746,8 +769,19 @@ fun MainAppContent(
                             customers = customers,
                             storeSettings = storeSettings,
                             mutationState = mutationState,
-                            onSubmitSale = { custId, custName, items, payMethod, amtPaid, taxType, placeOfSupply, onSuccess ->
-                                pharmacyViewModel.submitSale(custId, custName, items, payMethod, amtPaid, taxType, placeOfSupply, onSuccess)
+                            onSubmitSale = { custId, custName, custPhone, items, payMethod, amtPaid, taxType, placeOfSupply, onSuccess ->
+                                pharmacyViewModel.submitSale(
+                                    customerId = custId,
+                                    customerName = custName,
+                                    customerPhone = custPhone,
+                                    items = items,
+                                    paymentMethod = payMethod,
+                                    amountPaid = amtPaid,
+                                    taxType = taxType,
+                                    placeOfSupply = placeOfSupply,
+                                    onSuccessDetails = onSuccess,
+                                    onSuccess = {}
+                                )
                             },
                             onOpenSaleInvoice = { sale ->
                                 val liveSale = if (sale.id.isBlank()) {
@@ -903,7 +937,7 @@ fun MainAppContent(
                             onUpdateCustomer = { custId, name, phone, email, addr, contactPerson, gstin, dlNo, placeOfSupply, onSuccess ->
                                 pharmacyViewModel.submitUpdateCustomer(custId, name, phone, email, addr, contactPerson, gstin, dlNo, placeOfSupply, onSuccess)
                             },
-                            onRecordPayment = { custId, custName, saleId, amt, mode, ref, onSuccess ->
+                            onRecordPayment = { custId, custName, custPhone, saleId, amt, mode, ref, onSuccess ->
                                 pharmacyViewModel.submitCustomerPayment(
                                     customerId = custId,
                                     customerName = custName,
@@ -911,6 +945,7 @@ fun MainAppContent(
                                     paymentMethod = mode,
                                     reference = ref,
                                     saleId = saleId,
+                                    customerPhone = custPhone,
                                     onSuccess = onSuccess
                                 )
                             },
@@ -930,15 +965,19 @@ fun MainAppContent(
                                 )
                             },
                             onCollectUnlinkedSale = { s ->
-                                val due = (s.totalAmount - s.amountPaid).coerceAtLeast(0.0)
-                                invoiceSettleTarget = InvoiceSettleTarget(
-                                    kind = InvoiceKind.SALE,
-                                    docId = s.id,
-                                    invoiceNumber = s.invoiceNumber,
-                                    partyId = s.customerId,
-                                    partyName = s.customerName.ifBlank { "Walk-in Customer" },
-                                    outstanding = due
-                                )
+                                val due = DuesEngine.getSaleDueAmount(s)
+                                if (due >= 0.01) {
+                                    invoiceSettleTarget = InvoiceSettleTarget(
+                                        kind = InvoiceKind.SALE,
+                                        docId = s.id,
+                                        invoiceNumber = s.invoiceNumber,
+                                        partyId = s.customerId,
+                                        partyName = s.customerName.ifBlank { "Walk-in Customer" },
+                                        partyPhone = s.customerPhone,
+                                        outstanding = due,
+                                        accountTotalDue = due
+                                    )
+                                }
                             }
                         )
                     }
@@ -1045,15 +1084,21 @@ fun MainAppContent(
                                 )
                             },
                             onCollectSaleDue = { s ->
-                                val due = (s.totalAmount - s.amountPaid).coerceAtLeast(0.0)
-                                invoiceSettleTarget = InvoiceSettleTarget(
-                                    kind = InvoiceKind.SALE,
-                                    docId = s.id,
-                                    invoiceNumber = s.invoiceNumber,
-                                    partyId = s.customerId,
-                                    partyName = s.customerName.ifBlank { "Walk-in Customer" },
-                                    outstanding = due
-                                )
+                                val due = DuesEngine.getSaleDueAmount(s)
+                                if (due >= 0.01) {
+                                    val acctDue = DuesEngine.computeDuesOverview(customers, sales)
+                                        .accountByCustomerId[s.customerId]?.effectiveDue ?: due
+                                    invoiceSettleTarget = InvoiceSettleTarget(
+                                        kind = InvoiceKind.SALE,
+                                        docId = s.id,
+                                        invoiceNumber = s.invoiceNumber,
+                                        partyId = s.customerId,
+                                        partyName = s.customerName.ifBlank { "Walk-in Customer" },
+                                        partyPhone = s.customerPhone,
+                                        outstanding = due,
+                                        accountTotalDue = maxOf(due, acctDue)
+                                    )
+                                }
                             },
                             onPayPurchaseUdhar = { p ->
                                 invoiceSettleTarget = InvoiceSettleTarget(
@@ -1227,13 +1272,19 @@ fun MainAppContent(
                     onSettleInvoice = { settleInv ->
                         suspendedInvoice = settleInv
                         activeInvoice = null
+                        val acctDue = if (settleInv.kind == InvoiceKind.SALE && settleInv.partyId.isNotBlank()) {
+                            DuesEngine.computeDuesOverview(customers, sales)
+                                .accountByCustomerId[settleInv.partyId]?.effectiveDue ?: settleInv.outstanding
+                        } else settleInv.outstanding
                         invoiceSettleTarget = InvoiceSettleTarget(
                             kind = settleInv.kind,
                             docId = settleInv.docId,
                             invoiceNumber = settleInv.invoiceNumber,
                             partyId = settleInv.partyId,
                             partyName = settleInv.partyName,
-                            outstanding = settleInv.outstanding
+                            partyPhone = settleInv.partyPhone,
+                            outstanding = settleInv.outstanding,
+                            accountTotalDue = maxOf(settleInv.outstanding, acctDue)
                         )
                     }
                 )
@@ -1265,7 +1316,11 @@ fun MainAppContent(
 
                 MinimalBottomSheet(
                     title = if (isSales) "Collect Customer Due" else "Pay Supplier Udhar",
-                    subtitle = "${target.partyName} · ${target.invoiceNumber}",
+                    subtitle = buildString {
+                        append(target.partyName)
+                        if (target.partyPhone.isNotBlank()) append(" (${target.partyPhone})")
+                        append(" · ${target.invoiceNumber}")
+                    },
                     onDismiss = { dismissSettle(true) },
                     footer = {
                         MinimalActionRow(
@@ -1304,17 +1359,16 @@ fun MainAppContent(
                                         }
                                     }
                                     if (isSales) {
-                                        val resolvedSaleId = target.docId.ifBlank {
-                                            sales.firstOrNull { it.invoiceNumber == target.invoiceNumber }?.id.orEmpty()
-                                        }.ifBlank { null }
+                                        val resolvedSaleId = if (target.docId.isBlank()) null else target.docId
                                         pharmacyViewModel.submitCustomerPayment(
                                             customerId = target.partyId,
                                             customerName = target.partyName,
                                             amount = amount,
                                             paymentMethod = payMode,
                                             reference = payRef,
-                                            onSuccess = onComplete,
-                                            saleId = resolvedSaleId
+                                            saleId = resolvedSaleId,
+                                            customerPhone = target.partyPhone,
+                                            onSuccess = onComplete
                                         )
                                     } else {
                                         val resolvedPurchaseId = target.docId.ifBlank {
@@ -1342,7 +1396,12 @@ fun MainAppContent(
                             borderColor = (if (isSales) Error else Warning).copy(alpha = 0.35f)
                         ) {
                             Text(
-                                text = "${if (isSales) "Bill Due" else "Bill Udhar"}: ₹${"%,.2f".format(target.outstanding)}",
+                                text = when {
+                                    isSales && target.docId.isNotBlank() && target.accountTotalDue > target.outstanding + 0.01 ->
+                                        "Bill Due: ₹${"%,.2f".format(target.outstanding)} (Total Khata: ₹${"%,.2f".format(target.accountTotalDue)})"
+                                    isSales -> "Pending Due: ₹${"%,.2f".format(target.outstanding)}"
+                                    else -> "Bill Udhar: ₹${"%,.2f".format(target.outstanding)}"
+                                },
                                 style = MaterialTheme.typography.titleSmall,
                                 color = if (isSales) Error else Warning,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
@@ -1358,8 +1417,25 @@ fun MainAppContent(
                                     FeedbackEngine.tick()
                                     payAmount = "%.2f".format(Locale.US, target.outstanding)
                                 },
-                                label = { Text("Full ₹${"%,.0f".format(target.outstanding)}") }
+                                label = {
+                                    Text(
+                                        if (isSales && target.docId.isNotBlank() && target.accountTotalDue > target.outstanding + 0.01) {
+                                            "Bill ₹${"%,.0f".format(target.outstanding)}"
+                                        } else {
+                                            "Full ₹${"%,.0f".format(target.outstanding)}"
+                                        }
+                                    )
+                                }
                             )
+                            if (isSales && target.docId.isNotBlank() && target.accountTotalDue > target.outstanding + 0.01) {
+                                SuggestionChip(
+                                    onClick = {
+                                        FeedbackEngine.tick()
+                                        payAmount = "%.2f".format(Locale.US, target.accountTotalDue)
+                                    },
+                                    label = { Text("All Dues ₹${"%,.0f".format(target.accountTotalDue)}") }
+                                )
+                            }
                             if (target.outstanding >= 20.0) {
                                 val half = kotlin.math.round((target.outstanding / 2.0) * 100.0) / 100.0
                                 SuggestionChip(

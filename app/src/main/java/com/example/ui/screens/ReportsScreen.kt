@@ -42,6 +42,7 @@ import com.example.ui.components.SavedExportArchiveCard
 import com.example.ui.components.openRecordInViewer
 import com.example.ui.components.shareRecord
 import com.example.ui.theme.*
+import com.example.util.DuesEngine
 import com.example.util.FeedbackEngine
 import com.example.util.GstTaxEngine
 import com.example.util.LedgerExportManager
@@ -556,7 +557,8 @@ fun ReportsScreen(
                                     } else {
                                         filteredSales.take(15).forEachIndexed { idx, s ->
                                             if (idx > 0) HorizontalDivider(color = OutlineSubtle)
-                                            val due = (s.totalAmount - s.amountPaid).coerceAtLeast(0.0)
+                                            val due = DuesEngine.getSaleDueAmount(s)
+                                            val isReturned = s.status == "RETURNED"
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
@@ -585,12 +587,16 @@ fun ReportsScreen(
                                                     Column(horizontalAlignment = Alignment.End) {
                                                         Text("₹${"%,.2f".format(s.totalAmount)}", style = MaterialTheme.typography.labelLarge, color = OnBackground)
                                                         Text(
-                                                            if (due > 0.01) "Due ₹${"%,.0f".format(due)}" else "Paid",
+                                                            when {
+                                                                isReturned -> "Returned"
+                                                                due > 0.01 -> "Due ₹${"%,.0f".format(due)}"
+                                                                else -> "Paid"
+                                                            },
                                                             style = MaterialTheme.typography.labelSmall,
-                                                            color = if (due > 0.01) Error else Success
+                                                            color = if (isReturned) OnSurfaceVariant else if (due > 0.01) Error else Success
                                                         )
                                                     }
-                                                    if (due > 0.01) {
+                                                    if (!isReturned && due > 0.01) {
                                                         FilledTonalButton(
                                                             onClick = {
                                                                 FeedbackEngine.tap()

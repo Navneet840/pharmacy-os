@@ -4,6 +4,8 @@ import android.content.Context
 import android.util.Log
 import com.example.R
 import com.example.domain.models.*
+import com.example.util.AllocatableSaleInput
+import com.example.util.DuesEngine
 import com.example.util.GstLineBreakdown
 import com.example.util.GstTaxEngine
 import com.example.util.GstTaxType
@@ -328,6 +330,7 @@ class FirebaseRepository(
         tenantId: String = currentTenantId,
         customerId: String?,
         customerName: String,
+        customerPhone: String = "",
         items: List<Map<String, Any>>,
         paymentMethod: String,
         amountPaid: Double,
@@ -460,16 +463,27 @@ class FirebaseRepository(
             val cleanDiscountTotal = GstTaxEngine.cleanMoney(totalDiscount)
             val due = cleanMoney((totalAmount - cleanPaid).coerceAtLeast(0.0))
             val cleanCustomerName = customerName.trim().ifBlank { "Walk-in Customer" }.take(140)
+            val cleanInputPhone = customerPhone.trim().take(40)
 
             val matchedCustSnap = if ((explicitCustSnap == null || !explicitCustSnap.exists()) && due > 0.0) {
-                tenantRef.collection("customers")
+                val custDocs = tenantRef.collection("customers")
                     .whereEqualTo("ownerUid", uid)
                     .get()
                     .await()
                     .documents
-                    .firstOrNull {
-                        (it.getString("name") ?: "").trim().equals(cleanCustomerName, ignoreCase = true)
-                    }
+                val snapById = custDocs.associateBy { it.id }
+                val matched = DuesEngine.findMatchingCustomer(
+                    customers = custDocs.map { doc ->
+                        Customer(
+                            id = doc.id,
+                            name = doc.getString("name").orEmpty(),
+                            phone = doc.getString("phone").orEmpty()
+                        )
+                    },
+                    customerName = cleanCustomerName,
+                    customerPhone = cleanInputPhone
+                )
+                matched?.let { snapById[it.id] }
             } else null
             val custSnap = explicitCustSnap?.takeIf { it.exists() } ?: matchedCustSnap
 
@@ -507,6 +521,7 @@ class FirebaseRepository(
                 .take(80)
 
             var resolvedCustomerId = custSnap?.takeIf { it.exists() }?.id ?: ""
+            val custPhone = cleanInputPhone.ifBlank { custSnap?.getString("phone").orEmpty().trim() }.take(40)
             if (custSnap != null && custSnap.exists()) {
                 if (due > 0.0) {
                     val currentBal = (custSnap.get("balance") as? Number)?.toDouble() ?: 0.0
@@ -527,7 +542,7 @@ class FirebaseRepository(
                         "ownerUid" to uid,
                         "name" to cleanCustomerName.take(120),
                         "contactPerson" to "",
-                        "phone" to "",
+                        "phone" to custPhone,
                         "email" to "",
                         "address" to "",
                         "gstin" to "",
@@ -541,7 +556,6 @@ class FirebaseRepository(
             }
 
             val custContactPerson = custSnap?.getString("contactPerson").orEmpty().trim().take(120)
-            val custPhone = custSnap?.getString("phone").orEmpty().trim().take(40)
             val custAddress = custSnap?.getString("address").orEmpty().trim().take(300)
             val custGstin = custSnap?.getString("gstin").orEmpty().trim().take(40)
             val custDlNo = custSnap?.getString("drugLicenseNumber").orEmpty().trim().take(80)
@@ -680,6 +694,16 @@ class FirebaseRepository(
                 }.awaitAll()
             }
 
+            val saleStatus = saleSnap.getString("status") ?: "COMPLETED"
+            val saleTotal = (saleSnap.get("totalAmount") as? Number)?.toDouble() ?: 0.0
+            val salePaid = (saleSnap.get("amountPaid") as? Number)?.toDouble() ?: 0.0
+            val unpaidDue = if (saleStatus == "COMPLETED") {
+                cleanMoney((saleTotal - salePaid).coerceAtLeast(0.0))
+            } else 0.0
+            val custSnap = if (unpaidDue >= 0.01 && customerId.isNotBlank()) {
+                tenantRef.collection("customers").document(customerId).get().await()
+            } else null
+
             val batch = db.batch()
             for ((bId, snap) in batchSnaps) {
                 if (snap.exists()) {
@@ -706,6 +730,25 @@ class FirebaseRepository(
                         )
                     )
                 }
+            }
+            if (saleSnap.exists() && saleStatus == "COMPLETED") {
+                batch.update(
+                    saleSnap.reference,
+                    mapOf(
+                        "status" to "RETURNED",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            if (custSnap != null && custSnap.exists() && unpaidDue >= 0.01) {
+                val curBal = cleanMoney((custSnap.get("balance") as? Number)?.toDouble() ?: 0.0)
+                batch.update(
+                    custSnap.reference,
+                    mapOf(
+                        "balance" to cleanMoney((curBal - unpaidDue).coerceAtLeast(0.0)),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
             }
 
             val cleanReason = reason.trim().ifBlank { "Customer return" }.take(300)
@@ -1132,7 +1175,8 @@ class FirebaseRepository(
         amount: Double,
         paymentMethod: String,
         reference: String,
-        saleId: String? = null
+        saleId: String? = null,
+        customerPhone: String = ""
     ): Result<String> {
         val paymentDoc = db.collection("tenants").document(tenantId).collection("customer_payments").document()
         return try {
@@ -1151,8 +1195,11 @@ class FirebaseRepository(
             val customersCol = tenantRef.collection("customers")
             val salesCol = tenantRef.collection("sales")
 
+            val allCustsDocs = customersCol.whereEqualTo("ownerUid", uid).get().await().documents
+            val allSalesDocs = salesCol.whereEqualTo("ownerUid", uid).get().await().documents
+
             val targetSaleSnap = if (!saleId.isNullOrBlank()) {
-                salesCol.document(saleId).get().await()
+                allSalesDocs.firstOrNull { it.id == saleId }
             } else null
 
             val seedCustomerId = customerId.trim()
@@ -1160,30 +1207,83 @@ class FirebaseRepository(
             val cleanName = customerName.trim()
                 .ifBlank { targetSaleSnap?.getString("customerName")?.trim() ?: "Walk-in Customer" }
                 .take(120)
+            val cleanPhone = customerPhone.trim()
+                .ifBlank { targetSaleSnap?.getString("customerPhone")?.trim() ?: "" }
+                .take(40)
 
             val custSnapById = if (seedCustomerId.isNotBlank()) {
-                customersCol.document(seedCustomerId).get().await()
+                allCustsDocs.firstOrNull { it.id == seedCustomerId }
             } else null
-            val matchedCust = if (custSnapById == null || !custSnapById.exists()) {
-                customersCol.whereEqualTo("ownerUid", uid)
-                    .get()
-                    .await()
-                    .documents
-                    .firstOrNull { (it.getString("name") ?: "").trim().equals(cleanName, ignoreCase = true) }
-            } else null
-            val existingCustSnap = if (custSnapById != null && custSnapById.exists()) custSnapById else matchedCust
+            val existingCustSnap = custSnapById ?: run {
+                val byId = allCustsDocs.associateBy { it.id }
+                DuesEngine.findMatchingCustomer(
+                    customers = allCustsDocs.map { doc ->
+                        Customer(
+                            id = doc.id,
+                            name = doc.getString("name").orEmpty(),
+                            phone = doc.getString("phone").orEmpty()
+                        )
+                    },
+                    customerName = cleanName,
+                    customerPhone = cleanPhone
+                )?.let { byId[it.id] }
+            }
 
             val resolvedCustomerRef = existingCustSnap?.reference ?: customersCol.document()
             val resolvedCustomerId = resolvedCustomerRef.id
+            val resolvedCustomerPhone = existingCustSnap?.getString("phone").orEmpty().trim()
+                .ifBlank { cleanPhone }
+                .take(40)
+            val knownCustomerIds = allCustsDocs.map { it.id }.toSet()
+            val targetCustomerModel = Customer(
+                id = resolvedCustomerId,
+                name = cleanName,
+                phone = resolvedCustomerPhone
+            )
 
-            val allOwnerSalesSnap = if (
-                saleId.isNullOrBlank() ||
-                existingCustSnap == null ||
-                targetSaleSnap?.getString("customerId").isNullOrBlank()
-            ) {
-                salesCol.whereEqualTo("ownerUid", uid).get().await()
-            } else null
+            val candidateSalesDocs = allSalesDocs.filter { doc ->
+                if ((doc.getString("status") ?: "COMPLETED") != "COMPLETED") return@filter false
+                if (!saleId.isNullOrBlank() && doc.id == saleId) return@filter true
+                val cid = doc.getString("customerId")?.trim().orEmpty()
+                if (cid.isNotBlank() && cid == resolvedCustomerId) return@filter true
+                DuesEngine.doesSaleMatchCustomer(
+                    sale = Sale(
+                        id = doc.id,
+                        customerId = cid,
+                        customerName = doc.getString("customerName").orEmpty(),
+                        customerPhone = doc.getString("customerPhone").orEmpty()
+                    ),
+                    customer = targetCustomerModel,
+                    knownCustomerIds = knownCustomerIds
+                )
+            }
 
+            val currentStoredBalance = existingCustSnap?.let {
+                cleanMoney((it.get("balance") as? Number)?.toDouble() ?: 0.0)
+            } ?: 0.0
+
+            val allocation = DuesEngine.planCustomerPaymentAllocation(
+                paymentAmount = cleanPayAmount,
+                targetSaleId = saleId,
+                currentStoredBalance = currentStoredBalance,
+                candidateSales = candidateSalesDocs.map { doc ->
+                    val existingCid = doc.getString("customerId")?.trim().orEmpty()
+                    val tsMs = doc.getTimestamp("timestamp")?.toDate()?.time
+                        ?: (doc.get("timestamp") as? Number)?.toLong()
+                        ?: 0L
+                    AllocatableSaleInput(
+                        id = doc.id,
+                        totalAmount = (doc.get("totalAmount") as? Number)?.toDouble() ?: 0.0,
+                        amountPaid = (doc.get("amountPaid") as? Number)?.toDouble() ?: 0.0,
+                        timestampMs = tsMs,
+                        // firestore.rules only allows setting customerId when missing or empty string
+                        wasUnlinked = existingCid.isEmpty(),
+                        linkedToTargetCustomer = existingCustSnap != null && existingCid == existingCustSnap.id
+                    )
+                }
+            )
+
+            val saleDocMap = candidateSalesDocs.associateBy { it.id }
             val batch = db.batch()
             val cleanRef = reference.trim().ifBlank { "RCPT-${System.currentTimeMillis().toString().takeLast(5)}" }.take(120)
 
@@ -1200,106 +1300,40 @@ class FirebaseRepository(
             }
             batch.set(paymentDoc, payPayload)
 
-            var unlinkedDueAdded = 0.0
-
-            if (targetSaleSnap != null && targetSaleSnap.exists() && (targetSaleSnap.getString("status") ?: "COMPLETED") == "COMPLETED") {
-                val totalAmt = cleanMoney((targetSaleSnap.get("totalAmount") as? Number)?.toDouble() ?: 0.0)
-                val curPaid = cleanMoney((targetSaleSnap.get("amountPaid") as? Number)?.toDouble() ?: 0.0)
-                val curDue = cleanMoney((totalAmt - curPaid).coerceAtLeast(0.0))
-                if (curDue >= 0.01) {
-                    val applyAmt = min(cleanPayAmount, curDue)
-                    val newPaid = min(totalAmt, cleanMoney(curPaid + applyAmt))
-                    if (newPaid > curPaid) {
-                        val existingTargetCustId = targetSaleSnap.getString("customerId")?.trim().orEmpty()
-                        val wasUnlinked = existingTargetCustId.isBlank()
-                        val targetLinkedToResolvedCust = existingCustSnap != null && existingTargetCustId == existingCustSnap.id
-                        if (wasUnlinked || !targetLinkedToResolvedCust) {
-                            unlinkedDueAdded = cleanMoney(unlinkedDueAdded + curDue)
-                        }
-                        val saleUpdates = buildMap<String, Any> {
-                            if (wasUnlinked) put("customerId", resolvedCustomerId)
-                            put("amountPaid", newPaid)
-                            put("updatedAt", FieldValue.serverTimestamp())
-                        }
-                        batch.update(targetSaleSnap.reference, saleUpdates)
+            for (updItem in allocation.saleUpdates) {
+                val sDoc = saleDocMap[updItem.saleId] ?: continue
+                val saleUpdates = buildMap<String, Any> {
+                    if (updItem.linkCustomer && resolvedCustomerId.isNotBlank()) {
+                        put("customerId", resolvedCustomerId)
                     }
+                    put("amountPaid", updItem.newAmountPaid)
+                    put("updatedAt", FieldValue.serverTimestamp())
                 }
-            } else if (allOwnerSalesSnap != null) {
-                var remaining = cleanPayAmount
-                val sortedDocs = allOwnerSalesSnap.documents
-                    .filter { doc ->
-                        (doc.getString("status") ?: "COMPLETED") == "COMPLETED" &&
-                            ((doc.getString("customerId") ?: "") == resolvedCustomerId ||
-                                (doc.getString("customerId").isNullOrBlank() &&
-                                    (doc.getString("customerName") ?: "").trim().equals(cleanName, ignoreCase = true)))
-                    }
-                    .sortedBy { (it.get("timestamp") as? Number)?.toLong() ?: 0L }
-
-                for (sDoc in sortedDocs) {
-                    if (remaining < 0.01) break
-                    val totalAmt = cleanMoney((sDoc.get("totalAmount") as? Number)?.toDouble() ?: 0.0)
-                    val curPaid = cleanMoney((sDoc.get("amountPaid") as? Number)?.toDouble() ?: 0.0)
-                    val curDue = cleanMoney((totalAmt - curPaid).coerceAtLeast(0.0))
-                    if (curDue < 0.01) continue
-                    val applyAmt = min(remaining, curDue)
-                    val newPaid = min(totalAmt, cleanMoney(curPaid + applyAmt))
-                    if (newPaid > curPaid) {
-                        val wasUnlinked = sDoc.getString("customerId").isNullOrBlank()
-                        if (wasUnlinked) unlinkedDueAdded = cleanMoney(unlinkedDueAdded + curDue)
-                        val saleUpdates = buildMap<String, Any> {
-                            if (wasUnlinked) put("customerId", resolvedCustomerId)
-                            put("amountPaid", newPaid)
-                            put("updatedAt", FieldValue.serverTimestamp())
-                        }
-                        batch.update(sDoc.reference, saleUpdates)
-                        remaining = cleanMoney(remaining - applyAmt)
-                    }
-                }
+                batch.update(sDoc.reference, saleUpdates)
             }
 
             if (existingCustSnap != null && existingCustSnap.exists()) {
-                val currentBal = (existingCustSnap.get("balance") as? Number)?.toDouble() ?: 0.0
-                val cleanBal = cleanMoney((currentBal + unlinkedDueAdded - cleanPayAmount).coerceAtLeast(0.0))
                 batch.update(
                     resolvedCustomerRef,
                     mapOf(
-                        "balance" to cleanBal,
+                        "balance" to allocation.newCustomerBalance,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
             } else {
-                val totalUnlinkedDue = if (allOwnerSalesSnap != null) {
-                    allOwnerSalesSnap.documents
-                        .filter { doc ->
-                            (doc.getString("status") ?: "COMPLETED") == "COMPLETED" &&
-                                (
-                                    (doc.getString("customerId").isNullOrBlank() &&
-                                        (doc.getString("customerName") ?: "").trim().equals(cleanName, ignoreCase = true)) ||
-                                        (!saleId.isNullOrBlank() && doc.id == saleId)
-                                )
-                        }
-                        .sumOf { doc ->
-                            val t = (doc.get("totalAmount") as? Number)?.toDouble() ?: 0.0
-                            val p = (doc.get("amountPaid") as? Number)?.toDouble() ?: 0.0
-                            (t - p).coerceAtLeast(0.0)
-                        }
-                } else {
-                    unlinkedDueAdded
-                }
-                val initialBal = cleanMoney((totalUnlinkedDue - cleanPayAmount).coerceAtLeast(0.0))
                 batch.set(
                     resolvedCustomerRef,
                     mapOf(
                         "ownerUid" to uid,
                         "name" to cleanName,
                         "contactPerson" to "",
-                        "phone" to "",
+                        "phone" to resolvedCustomerPhone,
                         "email" to "",
                         "address" to "",
                         "gstin" to "",
                         "drugLicenseNumber" to "",
                         "placeOfSupply" to "",
-                        "balance" to initialBal,
+                        "balance" to allocation.newCustomerBalance,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )

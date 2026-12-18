@@ -335,11 +335,13 @@ class PharmacyViewModel(
     fun submitSale(
         customerId: String?,
         customerName: String,
+        customerPhone: String = "",
         items: List<Map<String, Any>>,
         paymentMethod: String,
         amountPaid: Double,
         taxType: String = GstTaxType.INTRA_STATE.code,
         placeOfSupply: String = "",
+        onSuccessDetails: ((saleId: String, customerId: String, invoiceNumber: String) -> Unit)? = null,
         onSuccess: (String) -> Unit
     ) {
         val tenantId = activeTenantId?.takeIf { it.isNotBlank() } ?: return
@@ -351,6 +353,7 @@ class PharmacyViewModel(
                 tenantId = tenantId,
                 customerId = customerId,
                 customerName = customerName,
+                customerPhone = customerPhone,
                 items = items,
                 paymentMethod = paymentMethod,
                 amountPaid = amountPaid,
@@ -358,12 +361,15 @@ class PharmacyViewModel(
                 placeOfSupply = placeOfSupply
             )
             result.onSuccess { data ->
+                val saleId = data["saleId"] as? String ?: ""
+                val resolvedCustomerId = data["customerId"] as? String ?: ""
                 val invoiceNumber = data["invoiceNumber"] as? String ?: "INV"
                 _mutationState.value = MutationState(
                     isLoading = false,
                     successMessage = "Sale completed successfully!",
                     lastSaleInvoice = invoiceNumber
                 )
+                onSuccessDetails?.invoke(saleId, resolvedCustomerId, invoiceNumber)
                 onSuccess(invoiceNumber)
             }.onFailure { e ->
                 _mutationState.value = MutationState(
@@ -476,6 +482,7 @@ class PharmacyViewModel(
         paymentMethod: String,
         reference: String,
         saleId: String? = null,
+        customerPhone: String = "",
         onSuccess: () -> Unit
     ) {
         val tenantId = activeTenantId?.takeIf { it.isNotBlank() } ?: return
@@ -490,7 +497,8 @@ class PharmacyViewModel(
                 amount = amount,
                 paymentMethod = paymentMethod,
                 reference = reference,
-                saleId = saleId
+                saleId = saleId,
+                customerPhone = customerPhone
             )
             result.onSuccess {
                 _mutationState.value = MutationState(isLoading = false, successMessage = "Payment recorded successfully!")

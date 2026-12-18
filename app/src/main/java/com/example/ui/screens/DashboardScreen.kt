@@ -29,6 +29,7 @@ import com.example.ui.components.PharmacyHeroCard
 import com.example.ui.components.PharmacySectionHeader
 import com.example.ui.components.StockAlertCenterDialog
 import com.example.ui.theme.*
+import com.example.util.DuesEngine
 import com.example.util.FeedbackEngine
 import java.text.SimpleDateFormat
 import java.util.*
@@ -57,7 +58,8 @@ fun DashboardScreen(
     onNavigateToSettings: () -> Unit,
     onNavigateToAdmin: (() -> Unit)? = null,
     onOpenSaleInvoice: (Sale) -> Unit = {},
-    onCollectSaleDue: (Sale) -> Unit = {}
+    onCollectSaleDue: (Sale) -> Unit = {},
+    onCollectCustomerDue: (Customer, Double) -> Unit = { _, _ -> }
 ) {
     var showStockAlertCenter by remember { mutableStateOf(false) }
     val now = remember { System.currentTimeMillis() }
@@ -74,21 +76,11 @@ fun DashboardScreen(
 
     val todaySales = remember(sales) { sales.filter { it.timestamp >= startOfToday } }
     val todayRevenue = remember(todaySales) { todaySales.sumOf { it.totalAmount } }
-    val knownCustomerIds = remember(customers) { customers.map { it.id }.toSet() }
-    val unlinkedDueSales = remember(sales, knownCustomerIds) {
-        sales.filter { s ->
-            val due = (s.totalAmount - s.amountPaid).coerceAtLeast(0.0)
-            val hasLinkedCustomer = s.customerId.isNotBlank() && s.customerId in knownCustomerIds
-            !hasLinkedCustomer && due >= 0.01 && s.status != "RETURNED"
-        }
+    val duesOverview = remember(customers, sales) {
+        DuesEngine.computeDuesOverview(customers, sales)
     }
-    val totalCustomerDues = remember(customers, unlinkedDueSales) {
-        customers.sumOf { if (it.balance >= 0.01) it.balance else 0.0 } +
-            unlinkedDueSales.sumOf { (it.totalAmount - it.amountPaid).coerceAtLeast(0.0) }
-    }
-    val customersWithDuesCount = remember(customers, unlinkedDueSales) {
-        customers.count { it.balance >= 0.01 } + unlinkedDueSales.size
-    }
+    val totalCustomerDues = duesOverview.totalPendingDues
+    val customersWithDuesCount = duesOverview.totalPendingCount
 
     val lowStockCount = remember(products, storeSettings.lowStockThreshold) {
         products.count { it.totalStock in 1..storeSettings.lowStockThreshold }
@@ -482,7 +474,187 @@ fun DashboardScreen(
                 }
             }
 
-            // 4. Clean Unified Recent Bills List
+            // 4. Dedicated Pending Customer & Walk-in Dues Section
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PharmacySectionHeader(
+                        title = "Pending Dues",
+                        countText = if (duesOverview.totalPendingCount > 0) "${duesOverview.totalPendingCount}" else null,
+                        trailing = {
+                            TextButton(
+                                onClick = {
+                                    FeedbackEngine.tap()
+                                    onNavigateToCustomers()
+                                },
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                            ) {
+                                Text(
+                                    text = "Open Khata ›",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = Primary
+                                )
+                            }
+                        }
+                    )
+
+                    if (duesOverview.totalPendingCount == 0) {
+                        PharmacyCard(
+                            borderColor = Success.copy(alpha = 0.28f)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.TaskAlt,
+                                    contentDescription = "All dues settled",
+                                    tint = Success,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = "All customer & walk-in dues are settled",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = OnSurfaceVariant
+                                )
+                            }
+                        }
+                    } else {
+                        PharmacyCard(
+                            borderColor = Error.copy(alpha = 0.35f)
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                val shownAccounts = duesOverview.pendingAccounts.take(6)
+                                val shownUnlinked = duesOverview.unlinkedDueBills.take(4)
+
+                                shownAccounts.forEachIndexed { idx, summary ->
+                                    if (idx > 0) HorizontalDivider(color = OutlineSubtle)
+                                    val cust = summary.customer
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                FeedbackEngine.tap()
+                                                onNavigateToCustomers()
+                                            }
+                                            .testTag("dashboard_pending_customer_${cust.id}")
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                            Text(
+                                                text = cust.name,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = OnBackground,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            val meta = buildString {
+                                                if (cust.phone.isNotBlank()) append("${cust.phone} · ")
+                                                append(
+                                                    if (summary.openBills.isNotEmpty()) {
+                                                        "${summary.openBills.size} open bill${if (summary.openBills.size > 1) "s" else ""}"
+                                                    } else {
+                                                        "Khata balance"
+                                                    }
+                                                )
+                                            }
+                                            Text(
+                                                text = meta,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = OnSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "Due ₹${"%,.2f".format(summary.effectiveDue)}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = Error,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        FilledTonalButton(
+                                            onClick = {
+                                                FeedbackEngine.tap()
+                                                onCollectCustomerDue(cust, summary.effectiveDue)
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                            modifier = Modifier
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .testTag("dashboard_pending_collect_customer_${cust.id}")
+                                        ) {
+                                            Text("Collect", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
+                                }
+
+                                shownUnlinked.forEachIndexed { idx, bill ->
+                                    if (shownAccounts.isNotEmpty() || idx > 0) HorizontalDivider(color = OutlineSubtle)
+                                    val due = DuesEngine.getSaleDueAmount(bill)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                FeedbackEngine.tap()
+                                                onOpenSaleInvoice(bill)
+                                            }
+                                            .testTag("dashboard_pending_unlinked_${bill.id}")
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                            Text(
+                                                text = bill.customerName.ifBlank { "Walk-in Customer" },
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = OnBackground,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            val meta = buildString {
+                                                append(bill.invoiceNumber)
+                                                if (bill.customerPhone.isNotBlank()) append(" · ${bill.customerPhone}")
+                                            }
+                                            Text(
+                                                text = meta,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = OnSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "Due ₹${"%,.2f".format(due)}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = Error,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        FilledTonalButton(
+                                            onClick = {
+                                                FeedbackEngine.tap()
+                                                onCollectSaleDue(bill)
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                            modifier = Modifier
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .testTag("dashboard_pending_collect_sale_${bill.id}")
+                                        ) {
+                                            Text("Collect", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5. Clean Unified Recent Bills List
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     PharmacySectionHeader(
@@ -520,7 +692,7 @@ fun DashboardScreen(
                         PharmacyCard {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 recentSales.forEachIndexed { index, sale ->
-                                    val balanceDue = (sale.totalAmount - sale.amountPaid).coerceAtLeast(0.0)
+                                    val balanceDue = DuesEngine.getSaleDueAmount(sale)
                                     val isReturned = sale.status == "RETURNED"
                                     val isPaid = isReturned || balanceDue < 0.01
 

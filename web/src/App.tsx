@@ -10,6 +10,7 @@ import {
   signInWithGoogleSecure,
   signOutCleanly,
 } from './lib/firebase';
+import { computeDuesOverview, getSaleDueAmount } from './lib/duesEngine';
 import { formatINR, friendlyErrorMessage } from './lib/security';
 import { mapMembership, mapTenant } from './services/mappers';
 import {
@@ -122,13 +123,17 @@ export function App() {
     invoiceNumber: string;
     partyId: string;
     partyName: string;
+    partyPhone?: string;
     outstanding: number;
+    accountTotalDue?: number;
     totalAmount: number;
   } | null>(null);
   const [settleAmount, setSettleAmount] = useState('');
   const [settleMethod, setSettleMethod] = useState('Cash');
   const [settleRef, setSettleRef] = useState('');
   const [settling, setSettling] = useState(false);
+
+  const duesOverview = useMemo(() => computeDuesOverview(customers, sales), [customers, sales]);
 
   const openSaleInvoice = useCallback(
     (sale: Sale) => {
@@ -144,21 +149,45 @@ export function App() {
     [batches, products, settings, suppliers],
   );
 
-  const openSettleSale = useCallback((sale: Sale) => {
-    const due = Math.max(0, sale.totalAmount - sale.amountPaid);
-    if (due <= 0.01) return;
+  const openSettleSale = useCallback(
+    (sale: Sale) => {
+      const due = getSaleDueAmount(sale);
+      if (due <= 0.01) return;
+      const acctDue = sale.customerId ? duesOverview.accountByCustomerId.get(sale.customerId)?.effectiveDue : undefined;
+      setSettleTarget({
+        kind: 'SALE',
+        docId: sale.id,
+        invoiceNumber: sale.invoiceNumber,
+        partyId: sale.customerId,
+        partyName: sale.customerName || 'Walk-in Customer',
+        partyPhone: sale.customerPhone || '',
+        outstanding: due,
+        accountTotalDue: acctDue && acctDue > due + 0.01 ? acctDue : undefined,
+        totalAmount: sale.totalAmount,
+      });
+      setSettleAmount(String(due));
+      setSettleMethod('Cash');
+      setSettleRef(sale.invoiceNumber);
+    },
+    [duesOverview],
+  );
+
+  const openSettleCustomer = useCallback((customer: Customer, effectiveDue: number) => {
+    if (effectiveDue <= 0.01) return;
     setSettleTarget({
       kind: 'SALE',
-      docId: sale.id,
-      invoiceNumber: sale.invoiceNumber,
-      partyId: sale.customerId,
-      partyName: sale.customerName || 'Walk-in Customer',
-      outstanding: due,
-      totalAmount: sale.totalAmount,
+      docId: '',
+      invoiceNumber: 'All Open Dues',
+      partyId: customer.id,
+      partyName: customer.name || 'Walk-in Customer',
+      partyPhone: customer.phone || '',
+      outstanding: effectiveDue,
+      accountTotalDue: effectiveDue,
+      totalAmount: effectiveDue,
     });
-    setSettleAmount(String(due));
+    setSettleAmount(String(effectiveDue));
     setSettleMethod('Cash');
-    setSettleRef(sale.invoiceNumber);
+    setSettleRef('');
   }, []);
 
   const openSettlePurchase = useCallback((pur: Purchase) => {
@@ -670,6 +699,7 @@ export function App() {
             onNavigate={setStoreTab}
             onOpenSaleInvoice={openSaleInvoice}
             onCollectSaleDue={openSettleSale}
+            onCollectCustomerDue={openSettleCustomer}
           />
         ) : null}
 
@@ -784,13 +814,19 @@ export function App() {
         }}
         onNotify={notify}
         onSettleInvoice={(inv) => {
+          const acctDue =
+            inv.kind === 'SALE' && inv.partyId
+              ? duesOverview.accountByCustomerId.get(inv.partyId)?.effectiveDue
+              : undefined;
           setSettleTarget({
             kind: inv.kind,
             docId: inv.docId,
             invoiceNumber: inv.invoiceNumber,
             partyId: inv.partyId,
             partyName: inv.partyName,
+            partyPhone: inv.partyPhone || '',
             outstanding: inv.outstanding,
+            accountTotalDue: acctDue && acctDue > inv.outstanding + 0.01 ? acctDue : undefined,
             totalAmount: inv.totalAmount,
           });
           setSettleAmount(String(inv.outstanding));
@@ -804,10 +840,16 @@ export function App() {
         onClose={() => setSettleTarget(null)}
         title={
           settleTarget?.kind === 'SALE'
-            ? `Collect Due • ${settleTarget?.invoiceNumber || ''}`
+            ? settleTarget?.docId
+              ? `Collect Due • ${settleTarget?.invoiceNumber || ''}`
+              : `Collect Dues • ${settleTarget?.partyName || ''}`
             : `Pay Udhar • ${settleTarget?.invoiceNumber || ''}`
         }
-        subtitle={`${settleTarget?.partyName || ''} • Outstanding ${formatINR(settleTarget?.outstanding || 0)}`}
+        subtitle={
+          settleTarget?.accountTotalDue && settleTarget?.docId
+            ? `${settleTarget.partyName}${settleTarget.partyPhone ? ` (${settleTarget.partyPhone})` : ''} • Bill ${formatINR(settleTarget.outstanding)} • Total Khata ${formatINR(settleTarget.accountTotalDue)}`
+            : `${settleTarget?.partyName || ''}${settleTarget?.partyPhone ? ` (${settleTarget.partyPhone})` : ''} • Outstanding ${formatINR(settleTarget?.outstanding || 0)}`
+        }
       >
         <form
           onSubmit={async (e) => {
@@ -822,7 +864,8 @@ export function App() {
                   tenantId: tenant.tenantId,
                   customerId: settleTarget.partyId || undefined,
                   customerName: settleTarget.partyName,
-                  saleId: settleTarget.docId,
+                  customerPhone: settleTarget.partyPhone || undefined,
+                  saleId: settleTarget.docId || undefined,
                   amount: amt,
                   paymentMethod: settleMethod,
                   reference: settleRef,
@@ -840,7 +883,7 @@ export function App() {
               }
 
               setActiveInvoice((cur) => {
-                if (!cur || cur.docId !== settleTarget.docId) return cur;
+                if (!cur || !settleTarget.docId || cur.docId !== settleTarget.docId) return cur;
                 const applied = Math.min(cur.outstanding, amt);
                 const newPaid = Math.min(cur.totalAmount, cur.amountPaid + applied);
                 const newOut = Math.max(0, cur.totalAmount - newPaid);
@@ -865,7 +908,7 @@ export function App() {
 
               notify(
                 settleTarget.kind === 'SALE'
-                  ? `Collected ${formatINR(amt)} for ${settleTarget.invoiceNumber}`
+                  ? `Collected ${formatINR(amt)} from ${settleTarget.partyName}`
                   : `Paid ${formatINR(amt)} for ${settleTarget.invoiceNumber}`,
               );
               setSettleTarget(null);
@@ -886,8 +929,17 @@ export function App() {
                   onClick={() => setSettleAmount(String(settleTarget?.outstanding || 0))}
                   className="rounded-md border border-mineral-outline bg-mineral-well px-2 py-0.5 text-[10px] font-bold text-mineral-ink hover:border-mineral-primary"
                 >
-                  Full Due
+                  {settleTarget?.docId ? 'Bill Due' : 'All Dues'}
                 </button>
+                {settleTarget?.accountTotalDue && settleTarget?.docId ? (
+                  <button
+                    type="button"
+                    onClick={() => setSettleAmount(String(settleTarget.accountTotalDue))}
+                    className="rounded-md border border-amber-500/40 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-900 hover:bg-amber-100"
+                  >
+                    All Dues
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   onClick={() =>

@@ -11,6 +11,7 @@ import {
   TrendingUp,
   FileText,
 } from 'lucide-react';
+import { computeDuesOverview, getSaleDueAmount } from '../lib/duesEngine';
 import { formatDate, formatDateTime, formatINR, todayDateKey } from '../lib/security';
 import {
   DAY_MS,
@@ -44,6 +45,7 @@ interface DashboardPageProps {
   onNavigate: (tab: StoreNavTab) => void;
   onOpenSaleInvoice: (sale: Sale) => void;
   onCollectSaleDue?: (sale: Sale) => void;
+  onCollectCustomerDue?: (customer: Customer, effectiveDue: number) => void;
 }
 
 export const DashboardPage: React.FC<DashboardPageProps> = ({
@@ -57,6 +59,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   onNavigate,
   onOpenSaleInvoice,
   onCollectSaleDue,
+  onCollectCustomerDue,
 }) => {
   const now = Date.now();
   const todayKey = todayDateKey(now);
@@ -76,16 +79,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       .sort((a, b) => a.expiryDate - b.expiryDate)
       .map((b) => ({ batch: b, productName: productById.get(b.productId)?.name || 'Medicine' }));
 
-    const knownCustIds = new Set(customers.map((c) => c.id));
-    const unlinkedCustomerDues = sales
-      .filter((s) => s.status === 'COMPLETED' && (!s.customerId || !knownCustIds.has(s.customerId)))
-      .reduce((acc, s) => acc + Math.max(0, s.totalAmount - s.amountPaid), 0);
+    const duesOverview = computeDuesOverview(customers, sales);
     const knownSuppIds = new Set(suppliers.map((sp) => sp.id));
     const unlinkedSupplierPayables = purchases
       .filter((p) => p.outstanding > 0.01 && (!p.supplierId || !knownSuppIds.has(p.supplierId)))
       .reduce((acc, p) => acc + p.outstanding, 0);
 
-    const customerDues = customers.reduce((s, c) => s + c.balance, 0) + unlinkedCustomerDues;
+    const customerDues = duesOverview.totalPendingDues;
     const supplierPayables = suppliers.reduce((s, sp) => s + sp.balance, 0) + unlinkedSupplierPayables;
 
     // 7-day counter sales trend
@@ -118,6 +118,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       todayCollected,
       todayBillCount: todaySales.length,
       lowStock,
+      duesOverview,
       expiringBatches,
       customerDues,
       supplierPayables,
@@ -195,7 +196,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             <MetricWell
               label="Customer Dues"
               value={formatINR(metrics.customerDues, false)}
-              sub={`${customers.filter((c) => c.balance > 0).length} pending Khata`}
+              sub={
+                metrics.duesOverview.totalPendingCount > 0
+                  ? `${metrics.duesOverview.totalPendingCount} pending`
+                  : 'All settled'
+              }
               tone="customer"
             />
             <MetricWell
@@ -366,7 +371,108 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         </MineralCard>
       </div>
 
-      {/* Row 3: Recent Sales Invoices Desktop Table */}
+      {/* Row 3: Pending Customer & Walk-in Dues */}
+      <MineralCard className="overflow-hidden border-amber-500/35">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-mineral-outline-subtle bg-amber-50/50 px-5 py-3.5">
+          <div>
+            <h3 className="text-sm font-extrabold text-mineral-ink flex items-center gap-2">
+              <IndianRupee className="h-4 w-4 text-amber-700" />
+              Pending Dues ({metrics.duesOverview.totalPendingCount})
+            </h3>
+            <p className="text-[11px] text-mineral-muted">
+              Collect once from here, Khata, or any invoice — bills and balances sync automatically.
+            </p>
+          </div>
+          <div className="flex items-center gap-3">
+            {metrics.duesOverview.totalPendingDues > 0.01 ? (
+              <span className="rounded-lg bg-amber-100 px-2.5 py-1 text-xs font-extrabold text-amber-900 tabular-nums">
+                Total Due {formatINR(metrics.duesOverview.totalPendingDues)}
+              </span>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => onNavigate('customers')}
+              className="text-xs font-bold text-mineral-primary hover:underline"
+            >
+              Open Khata →
+            </button>
+          </div>
+        </div>
+
+        {metrics.duesOverview.totalPendingCount === 0 ? (
+          <div className="px-5 py-5 text-center text-xs text-mineral-muted">
+            All customer and walk-in dues are settled.
+          </div>
+        ) : (
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3 p-4">
+            {metrics.duesOverview.pendingAccounts.slice(0, 9).map((acct) => (
+              <div
+                key={`due-acct-${acct.customer.id}`}
+                className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-white p-3"
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-extrabold text-mineral-ink truncate">{acct.customer.name}</div>
+                  <div className="text-[11px] text-mineral-muted truncate">
+                    {acct.customer.phone ? `${acct.customer.phone} • ` : ''}
+                    {acct.openBills.length > 0
+                      ? `${acct.openBills.length} open bill${acct.openBills.length > 1 ? 's' : ''}`
+                      : 'Khata balance'}
+                  </div>
+                  <div className="text-xs font-extrabold text-amber-800 tabular-nums mt-0.5">
+                    Due {formatINR(acct.effectiveDue)}
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {onCollectCustomerDue ? (
+                    <button
+                      type="button"
+                      onClick={() => onCollectCustomerDue(acct.customer, acct.effectiveDue)}
+                      className="inline-flex items-center gap-1 rounded-xl bg-amber-600 px-3 py-2 text-[11px] font-extrabold text-white hover:bg-amber-700"
+                    >
+                      <IndianRupee className="h-3 w-3" /> Collect
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            ))}
+            {metrics.duesOverview.unlinkedDueBills.slice(0, 6).map((bill) => {
+              const due = getSaleDueAmount(bill);
+              return (
+                <div
+                  key={`due-bill-${bill.id}`}
+                  className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-50/40 p-3"
+                >
+                  <div className="min-w-0 cursor-pointer" onClick={() => onOpenSaleInvoice(bill)}>
+                    <div className="font-mono text-[11px] font-extrabold text-mineral-primary truncate">
+                      {bill.invoiceNumber}
+                    </div>
+                    <div className="text-xs font-bold text-mineral-ink truncate">
+                      {bill.customerName}
+                      {bill.customerPhone ? ` • ${bill.customerPhone}` : ''}
+                    </div>
+                    <div className="text-xs font-extrabold text-amber-800 tabular-nums mt-0.5">
+                      Due {formatINR(due)}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {onCollectSaleDue ? (
+                      <button
+                        type="button"
+                        onClick={() => onCollectSaleDue(bill)}
+                        className="inline-flex items-center gap-1 rounded-xl bg-amber-600 px-3 py-2 text-[11px] font-extrabold text-white hover:bg-amber-700"
+                      >
+                        <IndianRupee className="h-3 w-3" /> Collect
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </MineralCard>
+
+      {/* Row 4: Recent Sales Invoices Desktop Table */}
       <MineralCard className="overflow-hidden">
         <div className="flex items-center justify-between border-b border-mineral-outline-subtle px-5 py-4">
           <h3 className="text-sm font-extrabold text-mineral-ink flex items-center gap-2">
@@ -402,7 +508,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               </thead>
               <tbody>
                 {sales.slice(0, 8).map((sale) => {
-                  const due = Math.max(0, sale.totalAmount - sale.amountPaid);
+                  const due = getSaleDueAmount(sale);
                   return (
                     <tr
                       key={sale.id}
@@ -410,7 +516,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       className={`${tableBodyRowClass} cursor-pointer`}
                     >
                       <td className="px-5 py-3 font-mono font-bold text-mineral-primary">{sale.invoiceNumber}</td>
-                      <td className="px-4 py-3 font-bold text-mineral-ink">{sale.customerName}</td>
+                      <td className="px-4 py-3 font-bold text-mineral-ink">
+                        <div>{sale.customerName}</div>
+                        {sale.customerPhone ? (
+                          <div className="text-[10px] font-normal text-mineral-muted">{sale.customerPhone}</div>
+                        ) : null}
+                      </td>
                       <td className="px-4 py-3 text-mineral-muted">{sale.items.length} lines</td>
                       <td className="px-4 py-3">
                         <StatusBadge label={sale.paymentMethod} tone="neutral" />
@@ -418,15 +529,17 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       <td className="px-4 py-3 text-mineral-muted">{formatDateTime(sale.timestamp)}</td>
                       <td className="px-4 py-3 text-right">
                         <div className="font-extrabold tabular-nums text-mineral-ink">{formatINR(sale.totalAmount)}</div>
-                        {sale.status === 'COMPLETED' && due > 0.01 ? (
+                        {due > 0.01 ? (
                           <div className="text-[11px] font-bold text-mineral-warning tabular-nums">
                             Due {formatINR(due)}
                           </div>
+                        ) : sale.status === 'RETURNED' ? (
+                          <div className="text-[10px] font-bold text-mineral-muted">Returned</div>
                         ) : null}
                       </td>
                       <td className="px-5 py-3 text-right">
                         <div className="inline-flex items-center justify-end gap-1.5">
-                          {sale.status === 'COMPLETED' && due > 0.01 && onCollectSaleDue ? (
+                          {due > 0.01 && onCollectSaleDue ? (
                             <button
                               type="button"
                               onClick={(e) => {

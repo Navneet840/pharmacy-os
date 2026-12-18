@@ -16,6 +16,12 @@ import {
   type WriteBatch,
 } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
+import {
+  doesSaleMatchCustomer,
+  findMatchingCustomer,
+  getSaleDueAmount,
+  planCustomerPaymentAllocation,
+} from '../lib/duesEngine';
 import { calculateInclusiveLine, resolveTaxType, sanitizeHsn, summarizeGstLines, type GstTaxType } from '../lib/gstEngine';
 import { clampInt, clampNumber, cleanMoney, sanitizeText, todayDateKey } from '../lib/security';
 import {
@@ -566,21 +572,29 @@ export async function createSaleBill(input: {
   const due = cleanMoney(Math.max(0, totalAmount - cleanPaid));
   const cleanCustomerName = sanitizeText(input.customerName, 140, 'Walk-in Customer');
 
+  const rawInputPhone = sanitizeText(input.customerPhone || '', 40);
   let resolvedCustomerSnap = custSnap && custSnap.exists() ? custSnap : null;
   let resolvedCustomerId = resolvedCustomerSnap ? resolvedCustomerSnap.id : '';
   if (!resolvedCustomerSnap && due > 0.01) {
     const existingCusts = await getDocs(query(collection(tenantRef, 'customers'), where('ownerUid', '==', uid)));
-    const matched = existingCusts.docs.find(
-      (d) => String(d.get('name') || '').trim().toLowerCase() === cleanCustomerName.toLowerCase(),
+    const matched = findMatchingCustomer(
+      existingCusts.docs.map((d) => ({
+        id: d.id,
+        name: String(d.get('name') || ''),
+        phone: String(d.get('phone') || ''),
+        snap: d,
+      })),
+      cleanCustomerName,
+      rawInputPhone,
     );
     if (matched) {
-      resolvedCustomerSnap = matched;
+      resolvedCustomerSnap = matched.snap;
       resolvedCustomerId = matched.id;
     }
   }
 
   const cPerson = sanitizeText(input.customerContactPerson || (resolvedCustomerSnap?.get('contactPerson') as string) || '', 120);
-  const cPhone = sanitizeText(input.customerPhone || (resolvedCustomerSnap?.get('phone') as string) || '', 40);
+  const cPhone = sanitizeText(rawInputPhone || (resolvedCustomerSnap?.get('phone') as string) || '', 40);
   const cAddress = sanitizeText(input.customerAddress || (resolvedCustomerSnap?.get('address') as string) || '', 300);
   const cGstin = sanitizeText(input.customerGstin || (resolvedCustomerSnap?.get('gstin') as string) || '', 40);
   const cDlNo = sanitizeText(input.customerDlNo || (resolvedCustomerSnap?.get('drugLicenseNumber') as string) || '', 80);
@@ -1167,6 +1181,7 @@ export async function recordCustomerPaymentTx(input: {
   tenantId: string;
   customerId?: string;
   customerName: string;
+  customerPhone?: string;
   saleId?: string;
   amount: number;
   paymentMethod: string;
@@ -1178,32 +1193,93 @@ export async function recordCustomerPaymentTx(input: {
   const tenantRef = doc(storeDb, 'tenants', input.tenantId);
   const payRef = doc(collection(tenantRef, 'customer_payments'));
 
-  const cleanName = sanitizeText(input.customerName, 140, 'Walk-in Customer');
-  const [explicitCustSnap, allCustsSnap, allSalesSnap] = await Promise.all([
-    input.customerId ? getDoc(doc(tenantRef, 'customers', input.customerId)) : Promise.resolve(null),
-    !input.customerId
-      ? getDocs(query(collection(tenantRef, 'customers'), where('ownerUid', '==', uid)))
-      : Promise.resolve(null),
+  const [allCustsSnap, allSalesSnap] = await Promise.all([
+    getDocs(query(collection(tenantRef, 'customers'), where('ownerUid', '==', uid))),
     getDocs(query(collection(tenantRef, 'sales'), where('ownerUid', '==', uid))),
   ]);
 
-  let custSnap = explicitCustSnap && explicitCustSnap.exists() ? explicitCustSnap : null;
-  if (!custSnap && allCustsSnap) {
-    const matched = allCustsSnap.docs.find(
-      (d) => String(d.get('name') || '').trim().toLowerCase() === cleanName.toLowerCase(),
+  const targetSaleDoc = input.saleId ? allSalesSnap.docs.find((d) => d.id === input.saleId) || null : null;
+  const seedCustId = sanitizeText(
+    input.customerId || String(targetSaleDoc?.get('customerId') || ''),
+    128,
+  );
+  const cleanName = sanitizeText(
+    input.customerName || String(targetSaleDoc?.get('customerName') || ''),
+    140,
+    'Walk-in Customer',
+  );
+  const cleanPhone = sanitizeText(
+    input.customerPhone || String(targetSaleDoc?.get('customerPhone') || ''),
+    40,
+  );
+
+  const custById = seedCustId ? allCustsSnap.docs.find((d) => d.id === seedCustId) || null : null;
+  let custSnap = custById;
+  if (!custSnap) {
+    const matched = findMatchingCustomer(
+      allCustsSnap.docs.map((d) => ({
+        id: d.id,
+        name: String(d.get('name') || ''),
+        phone: String(d.get('phone') || ''),
+        snap: d,
+      })),
+      cleanName,
+      cleanPhone,
     );
-    if (matched) custSnap = matched;
-  } else if (!custSnap && !allCustsSnap) {
-    const fallbackCusts = await getDocs(query(collection(tenantRef, 'customers'), where('ownerUid', '==', uid)));
-    const matched = fallbackCusts.docs.find(
-      (d) => String(d.get('name') || '').trim().toLowerCase() === cleanName.toLowerCase(),
-    );
-    if (matched) custSnap = matched;
+    if (matched) custSnap = matched.snap;
   }
 
   const targetCustomerRef = custSnap ? custSnap.ref : doc(collection(tenantRef, 'customers'));
   const resolvedCustId = targetCustomerRef.id;
+  const resolvedCustPhone = sanitizeText(
+    String(custSnap?.get('phone') || '') || cleanPhone,
+    40,
+  );
+  const knownCustomerIds = new Set(allCustsSnap.docs.map((d) => d.id));
 
+  const candidateSalesDocs = allSalesSnap.docs.filter((d) => {
+    if (String(d.get('status') || 'COMPLETED') !== 'COMPLETED') return false;
+    if (input.saleId && d.id === input.saleId) return true;
+    const cid = String(d.get('customerId') || '').trim();
+    if (cid && cid === resolvedCustId) return true;
+    return doesSaleMatchCustomer(
+      {
+        customerId: cid,
+        customerName: String(d.get('customerName') || ''),
+        customerPhone: String(d.get('customerPhone') || ''),
+      },
+      { id: resolvedCustId, name: cleanName, phone: resolvedCustPhone },
+      knownCustomerIds,
+    );
+  });
+
+  const currentStoredBalance = custSnap ? cleanMoney(Number(custSnap.get('balance') || 0)) : 0;
+  const allocation = planCustomerPaymentAllocation({
+    paymentAmount: cleanAmount,
+    targetSaleId: input.saleId || null,
+    currentStoredBalance,
+    candidateSales: candidateSalesDocs.map((d) => {
+      const existingCustId = String(d.get('customerId') || '').trim();
+      const rawTs = d.get('timestamp');
+      const timestampMs =
+        typeof rawTs?.toMillis === 'function'
+          ? rawTs.toMillis()
+          : typeof rawTs === 'number'
+            ? rawTs
+            : 0;
+      return {
+        id: d.id,
+        totalAmount: Number(d.get('totalAmount') || 0),
+        amountPaid: Number(d.get('amountPaid') || 0),
+        timestampMs,
+        // firestore.rules only allows setting customerId when missing or empty string
+        wasUnlinked: existingCustId === '',
+        linkedToTargetCustomer: Boolean(custSnap && existingCustId === custSnap.id),
+      };
+    }),
+  });
+
+  const saleDocMap = new Map(candidateSalesDocs.map((d) => [d.id, d]));
   const batch = writeBatch(storeDb);
 
   const cleanRef = sanitizeText(input.reference, 120, `RCPT-${String(Date.now()).slice(-5)}`);
@@ -1220,82 +1296,36 @@ export async function recordCustomerPaymentTx(input: {
   if (email) payload.createdBy = sanitizeText(email, 160);
   batch.set(payRef, payload);
 
-  const matchingSales = allSalesSnap.docs
-    .filter((d) => {
-      if (d.get('status') !== 'COMPLETED') return false;
-      if (input.saleId) return d.id === input.saleId;
-      const cid = String(d.get('customerId') || '');
-      const cname = String(d.get('customerName') || '').trim().toLowerCase();
-      return cid === resolvedCustId || (!cid && cname === cleanName.toLowerCase());
-    })
-    .sort((a, b) => {
-      const ams = typeof a.get('timestamp')?.toMillis === 'function' ? a.get('timestamp').toMillis() : 0;
-      const bms = typeof b.get('timestamp')?.toMillis === 'function' ? b.get('timestamp').toMillis() : 0;
-      return ams - bms;
-    });
-
-  let remaining = cleanAmount;
-  let unlinkedDueAdded = 0;
-  for (const sDoc of matchingSales) {
-    if (remaining < 0.01) break;
-    const total = cleanMoney(Number(sDoc.get('totalAmount') || 0));
-    const curPaid = cleanMoney(Number(sDoc.get('amountPaid') || 0));
-    const due = cleanMoney(Math.max(0, total - curPaid));
-    if (due < 0.01) continue;
-    const applyAmt = cleanMoney(Math.min(remaining, due));
-    if (applyAmt < 0.01) continue;
-    const newPaid = cleanMoney(Math.min(total, curPaid + applyAmt));
-    if (newPaid <= curPaid) continue;
-    const existingCustId = String(sDoc.get('customerId') || '').trim();
-    const wasUnlinked = !existingCustId;
-    if (wasUnlinked) {
-      unlinkedDueAdded = cleanMoney(unlinkedDueAdded + due);
-    }
+  for (const updItem of allocation.saleUpdates) {
+    const sDoc = saleDocMap.get(updItem.saleId);
+    if (!sDoc) continue;
     const upd: Record<string, unknown> = {
-      amountPaid: newPaid,
+      amountPaid: updItem.newAmountPaid,
       updatedAt: serverTimestamp(),
     };
-    if (wasUnlinked && resolvedCustId) {
+    if (updItem.linkCustomer && resolvedCustId) {
       upd.customerId = resolvedCustId;
     }
     batch.update(sDoc.ref, upd);
-    remaining = cleanMoney(remaining - applyAmt);
   }
 
   if (custSnap && custSnap.exists()) {
-    const cur = cleanMoney(Number(custSnap.get('balance') || 0));
     batch.update(custSnap.ref, {
-      balance: cleanMoney(Math.max(0, cur + unlinkedDueAdded - cleanAmount)),
+      balance: allocation.newCustomerBalance,
       updatedAt: serverTimestamp(),
     });
   } else {
-    const totalUnlinkedDue = allSalesSnap.docs
-      .filter((d) => {
-        if (d.get('status') !== 'COMPLETED') return false;
-        const cid = String(d.get('customerId') || '').trim();
-        const cname = String(d.get('customerName') || '').trim().toLowerCase();
-        return (
-          (!cid && cname === cleanName.toLowerCase()) ||
-          (Boolean(input.saleId) && d.id === input.saleId)
-        );
-      })
-      .reduce((sum, d) => {
-        const t = Number(d.get('totalAmount') || 0);
-        const p = Number(d.get('amountPaid') || 0);
-        return sum + Math.max(0, t - p);
-      }, 0);
-    const initialBal = cleanMoney(Math.max(0, totalUnlinkedDue - cleanAmount));
     batch.set(targetCustomerRef, {
       ownerUid: uid,
       name: sanitizeText(cleanName, 120, 'Walk-in Customer'),
       contactPerson: '',
-      phone: '',
+      phone: resolvedCustPhone,
       email: '',
       address: '',
       gstin: '',
       drugLicenseNumber: '',
       placeOfSupply: '',
-      balance: initialBal,
+      balance: allocation.newCustomerBalance,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -1533,9 +1563,13 @@ export async function createSalesReturnTx(input: {
   }
   totalRefund = cleanMoney(totalRefund > 0 ? totalRefund : sale.totalAmount);
 
-  const [batchSnaps, prodSnaps] = await Promise.all([
+  const unpaidDue = getSaleDueAmount(sale);
+  const [batchSnaps, prodSnaps, custSnap] = await Promise.all([
     Promise.all(Array.from(batchRestock.keys()).map((id) => getDoc(doc(tenantRef, 'batches', id)))),
     Promise.all(Array.from(productRestock.keys()).map((id) => getDoc(doc(tenantRef, 'products', id)))),
+    sale.status === 'COMPLETED' && unpaidDue > 0.01 && sale.customerId
+      ? getDoc(doc(tenantRef, 'customers', sale.customerId))
+      : Promise.resolve(null),
   ]);
 
   const batch = writeBatch(storeDb);
@@ -1554,6 +1588,20 @@ export async function createSalesReturnTx(input: {
         updatedAt: serverTimestamp(),
       });
     }
+  }
+
+  if (sale.status === 'COMPLETED') {
+    batch.update(saleSnap.ref, {
+      status: 'RETURNED',
+      updatedAt: serverTimestamp(),
+    });
+  }
+  if (custSnap && custSnap.exists() && unpaidDue > 0.01) {
+    const curBal = cleanMoney(Number(custSnap.get('balance') || 0));
+    batch.update(custSnap.ref, {
+      balance: cleanMoney(Math.max(0, curBal - unpaidDue)),
+      updatedAt: serverTimestamp(),
+    });
   }
 
   const retRef = doc(collection(tenantRef, 'sales_returns'));

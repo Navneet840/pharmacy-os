@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Plus, IndianRupee, Search, Loader2, Edit3, FileText, ChevronRight } from 'lucide-react';
+import { computeDuesOverview, doesSaleMatchCustomer, getSaleDueAmount } from '../lib/duesEngine';
 import { formatDate, formatDateTime, formatINR, friendlyErrorMessage } from '../lib/security';
 import {
   addCustomerRecord,
@@ -67,27 +68,15 @@ export const CustomersPage: React.FC<{
 
   const [filterMode, setFilterMode] = useState<'PENDING' | 'ALL'>('ALL');
 
+  const duesOverview = useMemo(() => computeDuesOverview(customers, sales), [customers, sales]);
   const knownCustomerIds = useMemo(() => new Set(customers.map((c) => c.id)), [customers]);
-
-  const unlinkedDueSales = useMemo(
-    () =>
-      sales.filter((s) => {
-        if (s.status !== 'COMPLETED') return false;
-        const due = s.totalAmount - s.amountPaid;
-        if (due <= 0.01) return false;
-        return !s.customerId || !knownCustomerIds.has(s.customerId);
-      }),
-    [knownCustomerIds, sales],
-  );
-
-  const pendingCustomersCount = useMemo(
-    () => customers.filter((c) => c.balance >= 0.01).length,
-    [customers],
-  );
+  const unlinkedDueSales = duesOverview.unlinkedDueBills;
+  const pendingCustomersCount = duesOverview.pendingAccounts.length;
 
   const filtered = customers
     .filter((c) => {
-      if (filterMode === 'PENDING' && c.balance < 0.01) return false;
+      const effDue = duesOverview.accountByCustomerId.get(c.id)?.effectiveDue ?? Math.max(0, c.balance);
+      if (filterMode === 'PENDING' && effDue < 0.01) return false;
       const q = search.trim().toLowerCase();
       if (!q) return true;
       return (
@@ -97,25 +86,28 @@ export const CustomersPage: React.FC<{
         c.gstin.toLowerCase().includes(q)
       );
     })
-    .sort((a, b) => b.balance - a.balance);
+    .sort((a, b) => {
+      const aDue = duesOverview.accountByCustomerId.get(a.id)?.effectiveDue ?? Math.max(0, a.balance);
+      const bDue = duesOverview.accountByCustomerId.get(b.id)?.effectiveDue ?? Math.max(0, b.balance);
+      return bDue - aDue;
+    });
 
   const selectedCustomer = useMemo(
     () => customers.find((c) => c.id === selectedCustomerId) || null,
     [customers, selectedCustomerId],
   );
 
+  const selectedSummary = useMemo(
+    () => (selectedCustomer ? duesOverview.accountByCustomerId.get(selectedCustomer.id) || null : null),
+    [duesOverview, selectedCustomer],
+  );
+
   const customerBills = useMemo(() => {
     if (!selectedCustomer) return [];
-    return sales.filter(
-      (s) =>
-        s.customerId === selectedCustomer.id ||
-        (!s.customerId && s.customerName.trim().toLowerCase() === selectedCustomer.name.trim().toLowerCase()),
-    );
-  }, [sales, selectedCustomer]);
+    return sales.filter((s) => doesSaleMatchCustomer(s, selectedCustomer, knownCustomerIds));
+  }, [knownCustomerIds, sales, selectedCustomer]);
 
-  const totalReceivable =
-    customers.reduce((s, c) => s + c.balance, 0) +
-    unlinkedDueSales.reduce((s, x) => s + Math.max(0, x.totalAmount - x.amountPaid), 0);
+  const totalReceivable = duesOverview.totalPendingDues;
 
   const openAddModal = () => {
     setEditingCustomer(null);
@@ -183,6 +175,7 @@ export const CustomersPage: React.FC<{
         tenantId,
         customerId: payTarget.id,
         customerName: payTarget.name,
+        customerPhone: payTarget.phone || undefined,
         saleId: payTargetSaleId || undefined,
         amount: Number(payAmount) || 0,
         paymentMethod: payMethod,
@@ -300,11 +293,9 @@ export const CustomersPage: React.FC<{
                 <tbody>
                   {filtered.map((c) => {
                     const isSelected = selectedCustomer?.id === c.id;
-                    const billCount = sales.filter(
-                      (s) =>
-                        s.customerId === c.id ||
-                        (!s.customerId && s.customerName.trim().toLowerCase() === c.name.trim().toLowerCase()),
-                    ).length;
+                    const summary = duesOverview.accountByCustomerId.get(c.id);
+                    const effDue = summary?.effectiveDue ?? Math.max(0, c.balance);
+                    const billCount = sales.filter((s) => doesSaleMatchCustomer(s, c, knownCustomerIds)).length;
                     return (
                       <tr
                         key={c.id}
@@ -328,8 +319,8 @@ export const CustomersPage: React.FC<{
                         </td>
                         <td className="px-3 py-3 text-right">
                           <StatusBadge
-                            label={c.balance > 0 ? `Due ${formatINR(c.balance)}` : 'Clear'}
-                            tone={c.balance > 0 ? 'warning' : 'success'}
+                            label={effDue >= 0.01 ? `Due ${formatINR(effDue)}` : 'Clear'}
+                            tone={effDue >= 0.01 ? 'warning' : 'success'}
                           />
                         </td>
                         <td className="px-4 py-3 text-right">
@@ -357,7 +348,7 @@ export const CustomersPage: React.FC<{
                                 setPayTargetSaleId(null);
                                 setPayTargetSaleInv(null);
                                 setPayTargetSaleDue(null);
-                                setPayAmount(c.balance > 0 ? String(c.balance) : '');
+                                setPayAmount(effDue >= 0.01 ? String(effDue) : '');
                                 setPayRef('');
                               }}
                               className={`${secondaryBtnClass} px-2.5 py-1.5 text-[11px]`}
@@ -388,9 +379,27 @@ export const CustomersPage: React.FC<{
                     {selectedCustomer.drugLicenseNumber ? `DL: ${selectedCustomer.drugLicenseNumber}` : 'No DL No. added'}
                   </div>
                 </div>
-                <button type="button" onClick={() => openEditModal(selectedCustomer)} className={`${secondaryBtnClass} px-2.5 py-1 text-[11px]`}>
-                  <Edit3 className="h-3 w-3" /> Edit
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {selectedSummary && selectedSummary.effectiveDue >= 0.01 ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPayTarget(selectedCustomer);
+                        setPayTargetSaleId(null);
+                        setPayTargetSaleInv(null);
+                        setPayTargetSaleDue(null);
+                        setPayAmount(String(selectedSummary.effectiveDue));
+                        setPayRef('');
+                      }}
+                      className="inline-flex items-center gap-1 rounded-xl bg-amber-600 px-2.5 py-1.5 text-[11px] font-extrabold text-white hover:bg-amber-700"
+                    >
+                      <IndianRupee className="h-3 w-3" /> Collect {formatINR(selectedSummary.effectiveDue, false)}
+                    </button>
+                  ) : null}
+                  <button type="button" onClick={() => openEditModal(selectedCustomer)} className={`${secondaryBtnClass} px-2.5 py-1 text-[11px]`}>
+                    <Edit3 className="h-3 w-3" /> Edit
+                  </button>
+                </div>
               </div>
 
               {customerBills.length === 0 ? (
@@ -399,7 +408,9 @@ export const CustomersPage: React.FC<{
                 </div>
               ) : (
                 <div className="space-y-2 max-h-[300px] overflow-y-auto pr-1">
-                  {customerBills.map((sale) => (
+                  {customerBills.map((sale) => {
+                    const saleDue = getSaleDueAmount(sale);
+                    return (
                     <div
                       key={sale.id}
                       onClick={() => onOpenSaleInvoice(sale)}
@@ -414,23 +425,24 @@ export const CustomersPage: React.FC<{
                       <div className="flex items-center gap-1.5">
                         <div className="text-right tabular-nums mr-1">
                           <div className="text-xs font-extrabold text-mineral-ink">{formatINR(sale.totalAmount)}</div>
-                          {sale.totalAmount - sale.amountPaid > 0.01 ? (
+                          {saleDue >= 0.01 ? (
                             <div className="text-[10px] font-bold text-mineral-warning">
-                              Due {formatINR(sale.totalAmount - sale.amountPaid)}
+                              Due {formatINR(saleDue)}
                             </div>
+                          ) : sale.status === 'RETURNED' ? (
+                            <div className="text-[10px] font-bold text-mineral-muted">Returned</div>
                           ) : null}
                         </div>
-                        {sale.totalAmount - sale.amountPaid > 0.01 ? (
+                        {saleDue >= 0.01 ? (
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              const due = Math.max(0, sale.totalAmount - sale.amountPaid);
                               setPayTarget(selectedCustomer);
                               setPayTargetSaleId(sale.id);
                               setPayTargetSaleInv(sale.invoiceNumber);
-                              setPayTargetSaleDue(due);
-                              setPayAmount(String(due));
+                              setPayTargetSaleDue(saleDue);
+                              setPayAmount(String(saleDue));
                               setPayRef(sale.invoiceNumber);
                             }}
                             className="inline-flex items-center gap-1 rounded-xl border border-amber-500/40 bg-amber-50 px-2.5 py-1 text-[11px] font-extrabold text-amber-800 hover:bg-amber-100"
@@ -450,7 +462,8 @@ export const CustomersPage: React.FC<{
                         </button>
                       </div>
                     </div>
-                  ))}
+                  );
+                  })}
                 </div>
               )}
             </MineralCard>
@@ -555,11 +568,12 @@ export const CustomersPage: React.FC<{
           setPayTargetSaleDue(null);
         }}
         title={payTargetSaleInv ? `Collect Bill ${payTargetSaleInv}: ${payTarget?.name || ''}` : `Collect Payment: ${payTarget?.name || ''}`}
-        subtitle={
-          payTargetSaleDue != null
-            ? `Bill due: ${formatINR(payTargetSaleDue)} • Total Khata: ${formatINR(payTarget?.balance || 0)}`
-            : `Current pending balance: ${formatINR(payTarget?.balance || 0)}`
-        }
+        subtitle={(() => {
+          const effTotal = payTarget ? (duesOverview.accountByCustomerId.get(payTarget.id)?.effectiveDue ?? Math.max(0, payTarget.balance)) : 0;
+          return payTargetSaleDue != null
+            ? `Bill due: ${formatINR(payTargetSaleDue)} • Total Khata: ${formatINR(effTotal)}`
+            : `Current pending balance: ${formatINR(effTotal)}`;
+        })()}
       >
         <form onSubmit={handlePayment} className="space-y-3">
           <div>
@@ -575,18 +589,22 @@ export const CustomersPage: React.FC<{
                     Bill Due
                   </button>
                 ) : null}
-                {(payTarget?.balance || 0) > 0 ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPayTargetSaleId(null);
-                      setPayAmount(String(payTarget?.balance || 0));
-                    }}
-                    className="rounded-md border border-mineral-outline bg-mineral-well px-2 py-0.5 text-[10px] font-bold text-mineral-ink hover:border-mineral-primary"
-                  >
-                    Full Khata
-                  </button>
-                ) : null}
+                {(() => {
+                  const effTotal = payTarget ? (duesOverview.accountByCustomerId.get(payTarget.id)?.effectiveDue ?? Math.max(0, payTarget.balance)) : 0;
+                  if (effTotal < 0.01) return null;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPayTargetSaleId(null);
+                        setPayAmount(String(effTotal));
+                      }}
+                      className="rounded-md border border-mineral-outline bg-mineral-well px-2 py-0.5 text-[10px] font-bold text-mineral-ink hover:border-mineral-primary"
+                    >
+                      All Dues
+                    </button>
+                  );
+                })()}
               </div>
             </div>
             <input

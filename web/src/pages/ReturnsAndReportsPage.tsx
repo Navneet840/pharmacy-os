@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { RotateCcw, Download, Printer, Loader2, FileText, IndianRupee } from 'lucide-react';
+import { getSaleDueAmount } from '../lib/duesEngine';
 import { buildPurchasesHsnSummary, buildSalesHsnSummary } from '../lib/gstEngine';
 import { downloadCsvFile, formatDate, formatDateTime, formatINR, friendlyErrorMessage } from '../lib/security';
 import { createPurchaseReturnTx, createSalesReturnTx } from '../services/pharmacyRepo';
@@ -384,7 +385,7 @@ export const ReportsPage: React.FC<{
             </thead>
             <tbody>
               {sales.map((s) => {
-                const due = Math.max(0, s.totalAmount - s.amountPaid);
+                const due = getSaleDueAmount(s);
                 return (
                   <tr
                     key={s.id}
@@ -399,13 +400,15 @@ export const ReportsPage: React.FC<{
                     <td className="py-2.5 pr-3 text-right tabular-nums">{formatINR(s.totalTax)}</td>
                     <td className="py-2.5 pr-3 text-right tabular-nums">
                       <div className="font-bold">{formatINR(s.totalAmount)}</div>
-                      {s.status === 'COMPLETED' && due > 0.01 ? (
+                      {due > 0.01 ? (
                         <div className="text-[10px] font-bold text-amber-700">Due {formatINR(due)}</div>
+                      ) : s.status === 'RETURNED' ? (
+                        <div className="text-[10px] font-bold text-mineral-muted">Returned</div>
                       ) : null}
                     </td>
                     <td className="py-2.5 text-right">
                       <div className="inline-flex items-center justify-end gap-1.5">
-                        {s.status === 'COMPLETED' && due > 0.01 && onCollectSaleDue ? (
+                        {due > 0.01 && onCollectSaleDue ? (
                           <button
                             type="button"
                             onClick={(e) => {

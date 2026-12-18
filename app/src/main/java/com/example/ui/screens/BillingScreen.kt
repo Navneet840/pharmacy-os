@@ -76,7 +76,7 @@ fun BillingScreen(
     customers: List<Customer>,
     storeSettings: StoreSettings = StoreSettings(),
     mutationState: MutationState,
-    onSubmitSale: (customerId: String?, customerName: String, items: List<Map<String, Any>>, paymentMethod: String, amountPaid: Double, taxType: String, placeOfSupply: String, onSuccess: (String) -> Unit) -> Unit,
+    onSubmitSale: (customerId: String?, customerName: String, customerPhone: String, items: List<Map<String, Any>>, paymentMethod: String, amountPaid: Double, taxType: String, placeOfSupply: String, onSuccess: (saleId: String, customerId: String, invoiceNumber: String) -> Unit) -> Unit,
     onOpenSaleInvoice: (Sale) -> Unit = {},
     onQuickStockDictionaryMedicine: ((
         name: String,
@@ -110,6 +110,7 @@ fun BillingScreen(
     val cart = remember { mutableStateListOf<CartItem>() }
     var selectedCustomer by remember { mutableStateOf<Customer?>(null) }
     var walkInCustomerName by remember { mutableStateOf("Walk-in Customer") }
+    var walkInCustomerPhone by remember { mutableStateOf("") }
     var placeOfSupplyText by remember(storeSettings.placeOfSupply) { mutableStateOf(storeSettings.placeOfSupply) }
     var selectedPaymentMethod by remember { mutableStateOf("Cash") }
     var gstApplied by remember(storeSettings.gstEnabled) { mutableStateOf(storeSettings.gstEnabled) }
@@ -704,10 +705,27 @@ fun BillingScreen(
                                 OutlinedTextField(
                                     value = walkInCustomerName,
                                     onValueChange = { walkInCustomerName = it },
-                                    label = { Text("Customer Name") },
+                                    label = { Text("Customer Name (Optional)") },
+                                    placeholder = { Text("Walk-in Customer") },
                                     singleLine = true,
                                     colors = pharmacyTextFieldColors(),
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("walkin_name_input"),
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = walkInCustomerPhone,
+                                    onValueChange = { walkInCustomerPhone = it },
+                                    label = { Text("Walk-in Phone (Optional)") },
+                                    placeholder = { Text("10-digit mobile to track Dues") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                    colors = pharmacyTextFieldColors(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("walkin_phone_input"),
                                     shape = RoundedCornerShape(12.dp)
                                 )
                             } else if (selectedCustomer!!.balance > 0) {
@@ -911,7 +929,8 @@ fun BillingScreen(
                                         "price" to it.unitPrice
                                     )
                                 }
-                                val custName = selectedCustomer?.name ?: walkInCustomerName.ifEmpty { "Walk-in Customer" }
+                                val custName = selectedCustomer?.name ?: walkInCustomerName.trim().ifEmpty { "Walk-in Customer" }
+                                val custPhone = selectedCustomer?.phone ?: walkInCustomerPhone.trim()
                                 val saleItemsSnapshot = cart.map { item ->
                                     val rateUsed = if (gstApplied) item.gstRate else 0.0
                                     val computed = GstTaxEngine.calculateInclusiveLine(
@@ -948,21 +967,23 @@ fun BillingScreen(
                                 onSubmitSale(
                                     selectedCustomer?.id,
                                     custName,
+                                    custPhone,
                                     itemsPayload,
                                     selectedPaymentMethod,
                                     paidSnapshot,
                                     effectiveTaxType.code,
                                     placeOfSupplyText.trim()
-                                ) { inv ->
+                                ) { createdSaleId, createdCustomerId, inv ->
                                     FeedbackEngine.paymentSuccess()
                                     completedGstSummary = summarySnapshot
                                     completedAmountPaid = paidSnapshot
                                     completedSaleSnapshot = Sale(
+                                        id = createdSaleId,
                                         invoiceNumber = inv,
-                                        customerId = selectedCustomer?.id ?: "",
+                                        customerId = createdCustomerId.ifBlank { selectedCustomer?.id ?: "" },
                                         customerName = custName,
                                         customerContactPerson = selectedCustomer?.contactPerson ?: "",
-                                        customerPhone = selectedCustomer?.phone ?: "",
+                                        customerPhone = custPhone,
                                         customerAddress = selectedCustomer?.address ?: "",
                                         customerGstin = selectedCustomer?.gstin ?: "",
                                         customerDlNo = selectedCustomer?.drugLicenseNumber ?: "",
@@ -1016,6 +1037,8 @@ fun BillingScreen(
             selectedBatch = null
             searchQuery = ""
             amountPaidText = ""
+            walkInCustomerName = "Walk-in Customer"
+            walkInCustomerPhone = ""
         }
 
         MinimalDialog(

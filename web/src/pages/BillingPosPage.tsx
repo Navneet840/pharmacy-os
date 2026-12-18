@@ -96,6 +96,7 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
   const [taxType, setTaxType] = useState<GstTaxType>(settings.gstEnabled ? 'INTRA_STATE' : 'NO_GST');
   const [selectedCustomerId, setSelectedCustomerId] = useState('');
   const [walkInName, setWalkInName] = useState('Walk-in Customer');
+  const [walkInPhone, setWalkInPhone] = useState('');
   const [placeOfSupply, setPlaceOfSupply] = useState(settings.placeOfSupply || '');
   const [paymentMethod, setPaymentMethod] = useState('Cash');
   const [amountPaidInput, setAmountPaidInput] = useState('');
@@ -226,13 +227,14 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
     try {
       const cust = customers.find((c) => c.id === selectedCustomerId);
       const customerName = cust?.name || walkInName.trim() || 'Walk-in Customer';
+      const resolvedPhone = cust?.phone || walkInPhone.trim();
       const pos = placeOfSupply.trim() || cust?.placeOfSupply || settings.placeOfSupply || '';
       const result = await createSaleBill({
         tenantId,
         customerId: cust?.id,
         customerName,
         customerContactPerson: cust?.contactPerson,
-        customerPhone: cust?.phone,
+        customerPhone: resolvedPhone,
         customerAddress: cust?.address,
         customerGstin: cust?.gstin,
         customerDlNo: cust?.drugLicenseNumber,
@@ -264,7 +266,7 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
         customerId: result.customerId || cust?.id || '',
         customerName,
         customerContactPerson: cust?.contactPerson || '',
-        customerPhone: cust?.phone || '',
+        customerPhone: resolvedPhone,
         customerAddress: cust?.address || '',
         customerGstin: cust?.gstin || '',
         customerDlNo: cust?.drugLicenseNumber || '',
@@ -315,6 +317,8 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
 
       setCart([]);
       setAmountPaidInput('');
+      setWalkInName('Walk-in Customer');
+      setWalkInPhone('');
       onOpenSaleInvoice(syntheticSale);
       onNotify(`Invoice ${result.invoiceNumber} generated (${formatINR(result.totalAmount)})`);
     } catch (err) {
@@ -674,14 +678,28 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
               </select>
             </div>
             {!selectedCustomerId ? (
-              <div>
-                <label className={labelClass}>Patient Name</label>
-                <input
-                  value={walkInName}
-                  onChange={(e) => setWalkInName(e.target.value)}
-                  className={inputClass}
-                />
-              </div>
+              <>
+                <div>
+                  <label className={labelClass}>Patient Name (Optional)</label>
+                  <input
+                    value={walkInName}
+                    onChange={(e) => setWalkInName(e.target.value)}
+                    placeholder="Walk-in Customer"
+                    className={inputClass}
+                  />
+                </div>
+                <div className="col-span-2">
+                  <label className={labelClass}>Walk-in Phone (Optional — helps track Dues)</label>
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    value={walkInPhone}
+                    onChange={(e) => setWalkInPhone(e.target.value)}
+                    placeholder="10-digit mobile for Dues follow-up"
+                    className={inputClass}
+                  />
+                </div>
+              </>
             ) : null}
           </div>
 
