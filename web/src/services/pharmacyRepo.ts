@@ -562,13 +562,13 @@ export async function createSaleBill(input: {
 
   const totals = summarizeGstLines(lines, taxType);
   const totalAmount = totals.grossTotal;
-  const cleanPaid = cleanMoney(input.amountPaid);
+  const cleanPaid = cleanMoney(Math.min(totalAmount, Math.max(0, input.amountPaid)));
   const due = cleanMoney(Math.max(0, totalAmount - cleanPaid));
   const cleanCustomerName = sanitizeText(input.customerName, 140, 'Walk-in Customer');
 
   let resolvedCustomerSnap = custSnap && custSnap.exists() ? custSnap : null;
-  let resolvedCustomerId = resolvedCustomerSnap ? resolvedCustomerSnap.id : sanitizeText(input.customerId, 128);
-  if (!resolvedCustomerId && due > 0.01) {
+  let resolvedCustomerId = resolvedCustomerSnap ? resolvedCustomerSnap.id : '';
+  if (!resolvedCustomerSnap && due > 0.01) {
     const existingCusts = await getDocs(query(collection(tenantRef, 'customers'), where('ownerUid', '==', uid)));
     const matched = existingCusts.docs.find(
       (d) => String(d.get('name') || '').trim().toLowerCase() === cleanCustomerName.toLowerCase(),
@@ -1188,46 +1188,23 @@ export async function recordCustomerPaymentTx(input: {
   ]);
 
   let custSnap = explicitCustSnap && explicitCustSnap.exists() ? explicitCustSnap : null;
-  let resolvedCustId = custSnap ? custSnap.id : sanitizeText(input.customerId, 128);
   if (!custSnap && allCustsSnap) {
     const matched = allCustsSnap.docs.find(
       (d) => String(d.get('name') || '').trim().toLowerCase() === cleanName.toLowerCase(),
     );
-    if (matched) {
-      custSnap = matched;
-      resolvedCustId = matched.id;
-    }
+    if (matched) custSnap = matched;
+  } else if (!custSnap && !allCustsSnap) {
+    const fallbackCusts = await getDocs(query(collection(tenantRef, 'customers'), where('ownerUid', '==', uid)));
+    const matched = fallbackCusts.docs.find(
+      (d) => String(d.get('name') || '').trim().toLowerCase() === cleanName.toLowerCase(),
+    );
+    if (matched) custSnap = matched;
   }
 
+  const targetCustomerRef = custSnap ? custSnap.ref : doc(collection(tenantRef, 'customers'));
+  const resolvedCustId = targetCustomerRef.id;
+
   const batch = writeBatch(storeDb);
-  let targetRef = custSnap ? custSnap.ref : null;
-  if (!resolvedCustId) {
-    const newCustRef = doc(collection(tenantRef, 'customers'));
-    resolvedCustId = newCustRef.id;
-    targetRef = newCustRef;
-    batch.set(newCustRef, {
-      ownerUid: uid,
-      name: sanitizeText(cleanName, 120, 'Walk-in Customer'),
-      contactPerson: '',
-      phone: '',
-      email: '',
-      address: '',
-      gstin: '',
-      drugLicenseNumber: '',
-      placeOfSupply: '',
-      balance: 0,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  } else if (custSnap && custSnap.exists()) {
-    const cur = Number(custSnap.get('balance') || 0);
-    batch.update(custSnap.ref, {
-      balance: cleanMoney(Math.max(0, cur - cleanAmount)),
-      updatedAt: serverTimestamp(),
-    });
-  } else if (targetRef) {
-    batch.update(targetRef, { balance: 0, updatedAt: serverTimestamp() });
-  }
 
   const cleanRef = sanitizeText(input.reference, 120, `RCPT-${String(Date.now()).slice(-5)}`);
   const payload: Record<string, unknown> = {
@@ -1258,25 +1235,70 @@ export async function recordCustomerPaymentTx(input: {
     });
 
   let remaining = cleanAmount;
+  let unlinkedDueAdded = 0;
   for (const sDoc of matchingSales) {
     if (remaining < 0.01) break;
-    const total = Number(sDoc.get('totalAmount') || 0);
-    const curPaid = Number(sDoc.get('amountPaid') || 0);
+    const total = cleanMoney(Number(sDoc.get('totalAmount') || 0));
+    const curPaid = cleanMoney(Number(sDoc.get('amountPaid') || 0));
     const due = cleanMoney(Math.max(0, total - curPaid));
     if (due < 0.01) continue;
     const applyAmt = cleanMoney(Math.min(remaining, due));
     if (applyAmt < 0.01) continue;
     const newPaid = cleanMoney(Math.min(total, curPaid + applyAmt));
+    if (newPaid <= curPaid) continue;
+    const existingCustId = String(sDoc.get('customerId') || '').trim();
+    const wasUnlinked = !existingCustId;
+    if (wasUnlinked) {
+      unlinkedDueAdded = cleanMoney(unlinkedDueAdded + due);
+    }
     const upd: Record<string, unknown> = {
       amountPaid: newPaid,
       updatedAt: serverTimestamp(),
     };
-    const existingCustId = String(sDoc.get('customerId') || '');
-    if (!existingCustId && resolvedCustId) {
+    if (wasUnlinked && resolvedCustId) {
       upd.customerId = resolvedCustId;
     }
     batch.update(sDoc.ref, upd);
     remaining = cleanMoney(remaining - applyAmt);
+  }
+
+  if (custSnap && custSnap.exists()) {
+    const cur = cleanMoney(Number(custSnap.get('balance') || 0));
+    batch.update(custSnap.ref, {
+      balance: cleanMoney(Math.max(0, cur + unlinkedDueAdded - cleanAmount)),
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    const totalUnlinkedDue = allSalesSnap.docs
+      .filter((d) => {
+        if (d.get('status') !== 'COMPLETED') return false;
+        const cid = String(d.get('customerId') || '').trim();
+        const cname = String(d.get('customerName') || '').trim().toLowerCase();
+        return (
+          (!cid && cname === cleanName.toLowerCase()) ||
+          (Boolean(input.saleId) && d.id === input.saleId)
+        );
+      })
+      .reduce((sum, d) => {
+        const t = Number(d.get('totalAmount') || 0);
+        const p = Number(d.get('amountPaid') || 0);
+        return sum + Math.max(0, t - p);
+      }, 0);
+    const initialBal = cleanMoney(Math.max(0, totalUnlinkedDue - cleanAmount));
+    batch.set(targetCustomerRef, {
+      ownerUid: uid,
+      name: sanitizeText(cleanName, 120, 'Walk-in Customer'),
+      contactPerson: '',
+      phone: '',
+      email: '',
+      address: '',
+      gstin: '',
+      drugLicenseNumber: '',
+      placeOfSupply: '',
+      balance: initialBal,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
   }
 
   const details = `Collected ₹${cleanAmount.toFixed(2)} via ${input.paymentMethod} from ${cleanName}`;
@@ -1376,42 +1398,23 @@ export async function recordSupplierPaymentTx(input: {
   ]);
 
   let suppSnap = explicitSuppSnap && explicitSuppSnap.exists() ? explicitSuppSnap : null;
-  let resolvedSuppId = suppSnap ? suppSnap.id : sanitizeText(input.supplierId, 128);
   if (!suppSnap && allSuppsSnap) {
     const matched = allSuppsSnap.docs.find(
       (d) => String(d.get('name') || '').trim().toLowerCase() === cleanName.toLowerCase(),
     );
-    if (matched) {
-      suppSnap = matched;
-      resolvedSuppId = matched.id;
-    }
+    if (matched) suppSnap = matched;
+  } else if (!suppSnap && !allSuppsSnap) {
+    const fallbackSupps = await getDocs(query(collection(tenantRef, 'suppliers'), where('ownerUid', '==', uid)));
+    const matched = fallbackSupps.docs.find(
+      (d) => String(d.get('name') || '').trim().toLowerCase() === cleanName.toLowerCase(),
+    );
+    if (matched) suppSnap = matched;
   }
 
+  const targetSupplierRef = suppSnap ? suppSnap.ref : doc(collection(tenantRef, 'suppliers'));
+  const resolvedSuppId = targetSupplierRef.id;
+
   const batch = writeBatch(storeDb);
-  if (!resolvedSuppId) {
-    const newSuppRef = doc(collection(tenantRef, 'suppliers'));
-    resolvedSuppId = newSuppRef.id;
-    batch.set(newSuppRef, {
-      ownerUid: uid,
-      name: cleanName,
-      contactPerson: '',
-      phone: '',
-      email: '',
-      address: '',
-      gstin: '',
-      drugLicenseNumber: '',
-      placeOfSupply: '',
-      balance: 0,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  } else if (suppSnap && suppSnap.exists()) {
-    const cur = Number(suppSnap.get('balance') || 0);
-    batch.update(suppSnap.ref, {
-      balance: cleanMoney(Math.max(0, cur - cleanAmount)),
-      updatedAt: serverTimestamp(),
-    });
-  }
 
   const cleanRef = sanitizeText(input.reference, 120, `PAY-${String(Date.now()).slice(-5)}`);
   const payload: Record<string, unknown> = {
@@ -1428,6 +1431,7 @@ export async function recordSupplierPaymentTx(input: {
   batch.set(payRef, payload);
 
   let remaining = cleanAmount;
+  let unlinkedOutAdded = 0;
   const targetDocs = allPurchasesSnap.docs
     .filter((d) => {
       if (input.purchaseId) return d.id === input.purchaseId;
@@ -1440,25 +1444,64 @@ export async function recordSupplierPaymentTx(input: {
   for (const pDoc of targetDocs) {
     if (remaining < 0.01) break;
     if (pDoc.get('paymentStatus') === 'PAID') continue;
-    const curOut = Number(pDoc.get('outstanding') || 0);
+    const total = cleanMoney(Number(pDoc.get('totalAmount') || 0));
+    const curOut = cleanMoney(Number(pDoc.get('outstanding') || 0));
     if (curOut < 0.01) continue;
     const applyAmt = cleanMoney(Math.min(remaining, curOut));
     if (applyAmt < 0.01) continue;
-    const curPaid = Number(pDoc.get('amountPaid') || 0);
-    const newOut = cleanMoney(curOut - applyAmt);
-    const newPaid = cleanMoney(curPaid + applyAmt);
+    const curPaid = cleanMoney(Number(pDoc.get('amountPaid') || 0));
+    const newPaid = cleanMoney(Math.min(total, curPaid + applyAmt));
+    const newOut = cleanMoney(Math.max(0, total - newPaid));
+    const existingSuppId = String(pDoc.get('supplierId') || '').trim();
+    const wasUnlinked = !existingSuppId;
+    if (wasUnlinked) {
+      unlinkedOutAdded = cleanMoney(unlinkedOutAdded + curOut);
+    }
     const upd: Record<string, unknown> = {
       amountPaid: newPaid,
       outstanding: newOut,
       paymentStatus: newOut <= 0 ? 'PAID' : 'PARTIAL',
       updatedAt: serverTimestamp(),
     };
-    const existingSuppId = String(pDoc.get('supplierId') || '');
-    if (!existingSuppId && resolvedSuppId) {
+    if (wasUnlinked && resolvedSuppId) {
       upd.supplierId = resolvedSuppId;
     }
     batch.update(pDoc.ref, upd);
     remaining = cleanMoney(remaining - applyAmt);
+  }
+
+  if (suppSnap && suppSnap.exists()) {
+    const cur = cleanMoney(Number(suppSnap.get('balance') || 0));
+    batch.update(suppSnap.ref, {
+      balance: cleanMoney(Math.max(0, cur + unlinkedOutAdded - cleanAmount)),
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    const totalUnlinkedOut = allPurchasesSnap.docs
+      .filter((d) => {
+        const sid = String(d.get('supplierId') || '').trim();
+        const sname = String(d.get('supplierName') || '').trim().toLowerCase();
+        return (
+          (!sid && sname === cleanName.toLowerCase()) ||
+          (Boolean(input.purchaseId) && d.id === input.purchaseId)
+        );
+      })
+      .reduce((sum, d) => sum + Math.max(0, Number(d.get('outstanding') || 0)), 0);
+    const initialBal = cleanMoney(Math.max(0, totalUnlinkedOut - cleanAmount));
+    batch.set(targetSupplierRef, {
+      ownerUid: uid,
+      name: cleanName,
+      contactPerson: '',
+      phone: '',
+      email: '',
+      address: '',
+      gstin: '',
+      drugLicenseNumber: '',
+      placeOfSupply: '',
+      balance: initialBal,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
   }
 
   const details = `Paid ₹${cleanAmount.toFixed(2)} via ${input.paymentMethod} to ${cleanName}`;

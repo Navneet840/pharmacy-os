@@ -724,6 +724,17 @@ fun MainAppContent(
                                     products = products,
                                     batches = batches
                                 )
+                            },
+                            onCollectSaleDue = { s ->
+                                val due = (s.totalAmount - s.amountPaid).coerceAtLeast(0.0)
+                                invoiceSettleTarget = InvoiceSettleTarget(
+                                    kind = InvoiceKind.SALE,
+                                    docId = s.id,
+                                    invoiceNumber = s.invoiceNumber,
+                                    partyId = s.customerId,
+                                    partyName = s.customerName.ifBlank { "Walk-in Customer" },
+                                    outstanding = due
+                                )
                             }
                         )
                     }
@@ -1293,6 +1304,9 @@ fun MainAppContent(
                                         }
                                     }
                                     if (isSales) {
+                                        val resolvedSaleId = target.docId.ifBlank {
+                                            sales.firstOrNull { it.invoiceNumber == target.invoiceNumber }?.id.orEmpty()
+                                        }.ifBlank { null }
                                         pharmacyViewModel.submitCustomerPayment(
                                             customerId = target.partyId,
                                             customerName = target.partyName,
@@ -1300,13 +1314,16 @@ fun MainAppContent(
                                             paymentMethod = payMode,
                                             reference = payRef,
                                             onSuccess = onComplete,
-                                            saleId = target.docId.ifBlank { null }
+                                            saleId = resolvedSaleId
                                         )
                                     } else {
+                                        val resolvedPurchaseId = target.docId.ifBlank {
+                                            purchases.firstOrNull { it.invoiceNumber == target.invoiceNumber }?.id.orEmpty()
+                                        }.ifBlank { null }
                                         pharmacyViewModel.submitSupplierPayment(
                                             supplierId = target.partyId,
                                             supplierName = target.partyName,
-                                            purchaseId = target.docId.ifBlank { null },
+                                            purchaseId = resolvedPurchaseId,
                                             amount = amount,
                                             paymentMethod = payMode,
                                             reference = payRef,

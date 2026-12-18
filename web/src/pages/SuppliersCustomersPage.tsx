@@ -65,16 +65,39 @@ export const CustomersPage: React.FC<{
   const [payRef, setPayRef] = useState('');
   const [paying, setPaying] = useState(false);
 
-  const filtered = customers.filter((c) => {
-    const q = search.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      c.name.toLowerCase().includes(q) ||
-      c.phone.toLowerCase().includes(q) ||
-      c.drugLicenseNumber.toLowerCase().includes(q) ||
-      c.gstin.toLowerCase().includes(q)
-    );
-  });
+  const [filterMode, setFilterMode] = useState<'PENDING' | 'ALL'>('ALL');
+
+  const knownCustomerIds = useMemo(() => new Set(customers.map((c) => c.id)), [customers]);
+
+  const unlinkedDueSales = useMemo(
+    () =>
+      sales.filter((s) => {
+        if (s.status !== 'COMPLETED') return false;
+        const due = s.totalAmount - s.amountPaid;
+        if (due <= 0.01) return false;
+        return !s.customerId || !knownCustomerIds.has(s.customerId);
+      }),
+    [knownCustomerIds, sales],
+  );
+
+  const pendingCustomersCount = useMemo(
+    () => customers.filter((c) => c.balance >= 0.01).length,
+    [customers],
+  );
+
+  const filtered = customers
+    .filter((c) => {
+      if (filterMode === 'PENDING' && c.balance < 0.01) return false;
+      const q = search.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        c.name.toLowerCase().includes(q) ||
+        c.phone.toLowerCase().includes(q) ||
+        c.drugLicenseNumber.toLowerCase().includes(q) ||
+        c.gstin.toLowerCase().includes(q)
+      );
+    })
+    .sort((a, b) => b.balance - a.balance);
 
   const selectedCustomer = useMemo(
     () => customers.find((c) => c.id === selectedCustomerId) || null,
@@ -86,24 +109,9 @@ export const CustomersPage: React.FC<{
     return sales.filter(
       (s) =>
         s.customerId === selectedCustomer.id ||
-        (!s.customerId && s.customerName.toLowerCase() === selectedCustomer.name.toLowerCase()),
+        (!s.customerId && s.customerName.trim().toLowerCase() === selectedCustomer.name.trim().toLowerCase()),
     );
   }, [sales, selectedCustomer]);
-
-  const unlinkedDueSales = useMemo(
-    () =>
-      sales.filter((s) => {
-        if (s.status !== 'COMPLETED') return false;
-        const due = s.totalAmount - s.amountPaid;
-        if (due <= 0.01) return false;
-        return !customers.some(
-          (c) =>
-            c.id === s.customerId ||
-            (!s.customerId && c.name.trim().toLowerCase() === s.customerName.trim().toLowerCase()),
-        );
-      }),
-    [customers, sales],
-  );
 
   const totalReceivable =
     customers.reduce((s, c) => s + c.balance, 0) +
@@ -201,6 +209,22 @@ export const CustomersPage: React.FC<{
       </div>
 
       <MineralCard className="p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setFilterMode('ALL')}
+            className={filterMode === 'ALL' ? primaryBtnClass : secondaryBtnClass}
+          >
+            All ({customers.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setFilterMode('PENDING')}
+            className={filterMode === 'PENDING' ? primaryBtnClass : secondaryBtnClass}
+          >
+            Pending Dues ({pendingCustomersCount})
+          </button>
+        </div>
         <div className="relative flex-1 min-w-[220px]">
           <Search className="absolute left-3.5 top-3 h-4 w-4 text-mineral-muted" />
           <input
@@ -277,7 +301,9 @@ export const CustomersPage: React.FC<{
                   {filtered.map((c) => {
                     const isSelected = selectedCustomer?.id === c.id;
                     const billCount = sales.filter(
-                      (s) => s.customerId === c.id || (!s.customerId && s.customerName === c.name),
+                      (s) =>
+                        s.customerId === c.id ||
+                        (!s.customerId && s.customerName.trim().toLowerCase() === c.name.trim().toLowerCase()),
                     ).length;
                     return (
                       <tr
@@ -636,16 +662,36 @@ export const SuppliersPage: React.FC<{
   const [payRef, setPayRef] = useState('');
   const [paying, setPaying] = useState(false);
 
-  const filtered = suppliers.filter((s) => {
-    const q = search.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      s.name.toLowerCase().includes(q) ||
-      s.gstin.toLowerCase().includes(q) ||
-      s.drugLicenseNumber.toLowerCase().includes(q) ||
-      s.phone.toLowerCase().includes(q)
-    );
-  });
+  const [filterMode, setFilterMode] = useState<'PENDING' | 'ALL'>('ALL');
+  const knownSupplierIds = useMemo(() => new Set(suppliers.map((s) => s.id)), [suppliers]);
+
+  const unlinkedDuePurchases = useMemo(
+    () =>
+      purchases.filter((p) => {
+        if (p.outstanding <= 0.01) return false;
+        return !p.supplierId || !knownSupplierIds.has(p.supplierId);
+      }),
+    [knownSupplierIds, purchases],
+  );
+
+  const pendingSuppliersCount = useMemo(
+    () => suppliers.filter((s) => s.balance >= 0.01).length,
+    [suppliers],
+  );
+
+  const filtered = suppliers
+    .filter((s) => {
+      if (filterMode === 'PENDING' && s.balance < 0.01) return false;
+      const q = search.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        s.name.toLowerCase().includes(q) ||
+        s.gstin.toLowerCase().includes(q) ||
+        s.drugLicenseNumber.toLowerCase().includes(q) ||
+        s.phone.toLowerCase().includes(q)
+      );
+    })
+    .sort((a, b) => b.balance - a.balance);
 
   const selectedSupplier = useMemo(
     () => suppliers.find((s) => s.id === selectedSupplierId) || null,
@@ -657,22 +703,9 @@ export const SuppliersPage: React.FC<{
     return purchases.filter(
       (p) =>
         p.supplierId === selectedSupplier.id ||
-        (!p.supplierId && p.supplierName.toLowerCase() === selectedSupplier.name.toLowerCase()),
+        (!p.supplierId && p.supplierName.trim().toLowerCase() === selectedSupplier.name.trim().toLowerCase()),
     );
   }, [purchases, selectedSupplier]);
-
-  const unlinkedDuePurchases = useMemo(
-    () =>
-      purchases.filter((p) => {
-        if (p.outstanding <= 0.01) return false;
-        return !suppliers.some(
-          (s) =>
-            s.id === p.supplierId ||
-            (!p.supplierId && s.name.trim().toLowerCase() === p.supplierName.trim().toLowerCase()),
-        );
-      }),
-    [purchases, suppliers],
-  );
 
   const totalPayable =
     suppliers.reduce((s, sp) => s + sp.balance, 0) +
@@ -770,6 +803,22 @@ export const SuppliersPage: React.FC<{
       </div>
 
       <MineralCard className="p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setFilterMode('ALL')}
+            className={filterMode === 'ALL' ? primaryBtnClass : secondaryBtnClass}
+          >
+            All ({suppliers.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setFilterMode('PENDING')}
+            className={filterMode === 'PENDING' ? primaryBtnClass : secondaryBtnClass}
+          >
+            Pending Udhar ({pendingSuppliersCount})
+          </button>
+        </div>
         <div className="relative flex-1 min-w-[220px]">
           <Search className="absolute left-3.5 top-3 h-4 w-4 text-mineral-muted" />
           <input

@@ -114,7 +114,6 @@ fun CustomerScreen(
         }
     }
 
-    val totalDues = remember(customers) { customers.sumOf { if (it.balance >= 0.01) it.balance else 0.0 } }
     val unlinkedDueSales = remember(sales, customers) {
         val knownCustomerIds = customers.map { it.id }.toSet()
         sales.filter { s ->
@@ -123,12 +122,23 @@ fun CustomerScreen(
             !hasLinkedCustomer && due >= 0.01 && s.status != "RETURNED"
         }.sortedByDescending { it.timestamp }
     }
+    val filteredUnlinkedDueSales = remember(unlinkedDueSales, searchQuery) {
+        if (searchQuery.isBlank()) unlinkedDueSales
+        else unlinkedDueSales.filter {
+            it.customerName.contains(searchQuery, ignoreCase = true) ||
+                it.invoiceNumber.contains(searchQuery, ignoreCase = true)
+        }
+    }
+    val totalDues = remember(customers, unlinkedDueSales) {
+        customers.sumOf { if (it.balance >= 0.01) it.balance else 0.0 } +
+            unlinkedDueSales.sumOf { (it.totalAmount - it.amountPaid).coerceAtLeast(0.0) }
+    }
     val animatedTotalDues by animateFloatAsState(
         targetValue = totalDues.toFloat(),
         animationSpec = tween(durationMillis = 450, easing = FastOutSlowInEasing),
         label = "customer_dues_roll"
     )
-    val pendingCount = pendingCustomers.size
+    val pendingCount = pendingCustomers.size + unlinkedDueSales.size
 
     val selectedCustomer = remember(customers, selectedCustomerId) {
         selectedCustomerId?.let { id -> customers.find { it.id == id } }
@@ -154,7 +164,13 @@ fun CustomerScreen(
                             color = OnBackground
                         )
                         Text(
-                            text = if (pendingCount > 0) "$pendingCount customers with pending dues" else "All customer accounts settled",
+                            text = when {
+                                pendingCustomers.isNotEmpty() && unlinkedDueSales.isNotEmpty() ->
+                                    "${pendingCustomers.size} accounts · ${unlinkedDueSales.size} unlinked bills due"
+                                pendingCustomers.isNotEmpty() -> "${pendingCustomers.size} customers with pending dues"
+                                unlinkedDueSales.isNotEmpty() -> "${unlinkedDueSales.size} unpaid customer bills"
+                                else -> "All customer accounts settled"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = OnSurfaceVariant
                         )
@@ -334,7 +350,7 @@ fun CustomerScreen(
                         )
                     }
 
-                    if (selectedTab == 0 && unlinkedDueSales.isNotEmpty() && searchQuery.isBlank()) {
+                    if (filteredUnlinkedDueSales.isNotEmpty()) {
                         item(key = "unlinked_due_sales") {
                             val dateFmtUnlinked = remember { SimpleDateFormat("dd MMM", Locale.getDefault()) }
                             PharmacyWellCard(
@@ -346,11 +362,11 @@ fun CustomerScreen(
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Text(
-                                        text = "Unlinked Credit Bills (${unlinkedDueSales.size})",
+                                        text = "Unlinked Credit Bills (${filteredUnlinkedDueSales.size})",
                                         style = MaterialTheme.typography.titleSmall,
                                         color = Warning
                                     )
-                                    unlinkedDueSales.take(5).forEach { s ->
+                                    filteredUnlinkedDueSales.forEach { s ->
                                         val dueAmt = (s.totalAmount - s.amountPaid).coerceAtLeast(0.0)
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
@@ -404,7 +420,7 @@ fun CustomerScreen(
                         }
                     }
 
-                    if (filteredCustomers.isEmpty()) {
+                    if (filteredCustomers.isEmpty() && filteredUnlinkedDueSales.isEmpty()) {
                         item(key = "empty_state") {
                             val isAllSettledInPending = customers.isNotEmpty() && selectedTab == 0 && searchQuery.isBlank()
                             PharmacyEmptyStateCard(
@@ -599,13 +615,18 @@ fun CustomerScreen(
 
     // Live Customer Ledger Detail Sheet
     selectedCustomer?.let { cust ->
-        val hasDue = cust.balance >= 0.01
         val custSales = remember(sales, cust.id, cust.name) {
             sales.filter {
                 it.customerId == cust.id ||
                     (it.customerId.isBlank() && it.customerName.equals(cust.name, ignoreCase = true))
             }.sortedByDescending { it.timestamp }
         }
+        val salesDueSum = remember(custSales) {
+            custSales.filter { it.status != "RETURNED" }
+                .sumOf { (it.totalAmount - it.amountPaid).coerceAtLeast(0.0) }
+        }
+        val effectiveBalance = maxOf(cust.balance, salesDueSum)
+        val hasDue = effectiveBalance >= 0.01
         val custPays = remember(customerPayments, cust.id, cust.name) {
             customerPayments.filter {
                 it.customerId == cust.id ||
@@ -678,7 +699,7 @@ fun CustomerScreen(
                     borderColor = (if (hasDue) Error else Success).copy(alpha = 0.35f)
                 ) {
                     Text(
-                        text = if (hasDue) "Pending Balance: ₹${"%,.2f".format(cust.balance)}" else "Settled (₹0.00 due)",
+                        text = if (hasDue) "Pending Balance: ₹${"%,.2f".format(effectiveBalance)}" else "Settled (₹0.00 due)",
                         style = MaterialTheme.typography.titleSmall,
                         color = if (hasDue) Error else Success,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
@@ -952,13 +973,21 @@ fun CustomerScreen(
     // Record Payment Sheet
     paymentTargetCustomer?.let { cust ->
         val targetSale = paymentTargetSale
-        val targetDue = targetSale?.let { (it.totalAmount - it.amountPaid).coerceAtLeast(0.0) } ?: cust.balance
+        val matchingSalesDue = remember(sales, cust.id, cust.name) {
+            sales.filter {
+                it.status != "RETURNED" &&
+                    (it.customerId == cust.id ||
+                        (it.customerId.isBlank() && it.customerName.equals(cust.name, ignoreCase = true)))
+            }.sumOf { (it.totalAmount - it.amountPaid).coerceAtLeast(0.0) }
+        }
+        val effectiveKhataBalance = maxOf(cust.balance, matchingSalesDue)
+        val targetDue = targetSale?.let { (it.totalAmount - it.amountPaid).coerceAtLeast(0.0) } ?: effectiveKhataBalance
         var payAmount by remember(cust.id, targetSale?.id) { mutableStateOf("%.2f".format(Locale.US, targetDue)) }
         var payMode by remember { mutableStateOf("Cash") }
         var payRef by remember { mutableStateOf("") }
 
         val enteredAmount = payAmount.toDoubleOrNull() ?: 0.0
-        val projectedRemaining = (cust.balance - enteredAmount).coerceAtLeast(0.0)
+        val projectedRemaining = (effectiveKhataBalance - enteredAmount).coerceAtLeast(0.0)
         val willSettle = enteredAmount > 0 && projectedRemaining < 0.01
 
         MinimalBottomSheet(
@@ -977,7 +1006,7 @@ fun CustomerScreen(
                         val amount = payAmount.toDoubleOrNull() ?: 0.0
                         if (amount > 0) {
                             val paidName = cust.name
-                            val rem = (cust.balance - amount).coerceAtLeast(0.0)
+                            val rem = (effectiveKhataBalance - amount).coerceAtLeast(0.0)
                             onRecordPayment(cust.id, cust.name, targetSale?.id, amount, payMode, payRef) {
                                 FeedbackEngine.paymentSuccess()
                                 showPaymentDialogForCustomerId = null
@@ -1006,9 +1035,9 @@ fun CustomerScreen(
                 ) {
                     Text(
                         text = if (targetSale != null) {
-                            "Bill Due: ₹${"%,.2f".format(targetDue)} (Khata Total: ₹${"%,.2f".format(cust.balance)})"
+                            "Bill Due: ₹${"%,.2f".format(targetDue)} (Khata Total: ₹${"%,.2f".format(effectiveKhataBalance)})"
                         } else {
-                            "Pending Due: ₹${"%,.2f".format(cust.balance)}"
+                            "Pending Due: ₹${"%,.2f".format(effectiveKhataBalance)}"
                         },
                         style = MaterialTheme.typography.titleSmall,
                         color = Error,
@@ -1025,15 +1054,15 @@ fun CustomerScreen(
                             FeedbackEngine.tick()
                             payAmount = "%.2f".format(Locale.US, targetDue)
                         },
-                        label = { Text(if (targetSale != null) "Bill ₹${"%,.0f".format(targetDue)}" else "Full ₹${"%,.0f".format(cust.balance)}") }
+                        label = { Text(if (targetSale != null) "Bill ₹${"%,.0f".format(targetDue)}" else "Full ₹${"%,.0f".format(effectiveKhataBalance)}") }
                     )
-                    if (targetSale != null && cust.balance > targetDue + 0.01) {
+                    if (targetSale != null && effectiveKhataBalance > targetDue + 0.01) {
                         SuggestionChip(
                             onClick = {
                                 FeedbackEngine.tick()
-                                payAmount = "%.2f".format(Locale.US, cust.balance)
+                                payAmount = "%.2f".format(Locale.US, effectiveKhataBalance)
                             },
-                            label = { Text("All Dues ₹${"%,.0f".format(cust.balance)}") }
+                            label = { Text("All Dues ₹${"%,.0f".format(effectiveKhataBalance)}") }
                         )
                     }
                     if (targetDue >= 20.0) {

@@ -456,12 +456,12 @@ class FirebaseRepository(
 
             val gstTotals = GstTaxEngine.summarizeLines(lineBreakdowns, resolvedTaxType)
             val totalAmount = gstTotals.grossTotal
-            val cleanPaid = cleanMoney(amountPaid)
+            val cleanPaid = cleanMoney(amountPaid.coerceIn(0.0, totalAmount))
             val cleanDiscountTotal = GstTaxEngine.cleanMoney(totalDiscount)
             val due = cleanMoney((totalAmount - cleanPaid).coerceAtLeast(0.0))
             val cleanCustomerName = customerName.trim().ifBlank { "Walk-in Customer" }.take(140)
 
-            val matchedCustSnap = if (explicitCustSnap == null && due > 0.0) {
+            val matchedCustSnap = if ((explicitCustSnap == null || !explicitCustSnap.exists()) && due > 0.0) {
                 tenantRef.collection("customers")
                     .whereEqualTo("ownerUid", uid)
                     .get()
@@ -471,7 +471,7 @@ class FirebaseRepository(
                         (it.getString("name") ?: "").trim().equals(cleanCustomerName, ignoreCase = true)
                     }
             } else null
-            val custSnap = explicitCustSnap ?: matchedCustSnap
+            val custSnap = explicitCustSnap?.takeIf { it.exists() } ?: matchedCustSnap
 
             val batch = db.batch()
             for ((bId, snap) in batchSnaps) {
@@ -506,7 +506,7 @@ class FirebaseRepository(
                 .ifBlank { custSnap?.getString("placeOfSupply").orEmpty().trim() }
                 .take(80)
 
-            var resolvedCustomerId = custSnap?.id ?: (customerId?.trim()?.take(128) ?: "")
+            var resolvedCustomerId = custSnap?.takeIf { it.exists() }?.id ?: ""
             if (custSnap != null && custSnap.exists()) {
                 if (due > 0.0) {
                     val currentBal = (custSnap.get("balance") as? Number)?.toDouble() ?: 0.0
@@ -1210,8 +1210,12 @@ class FirebaseRepository(
                     val applyAmt = min(cleanPayAmount, curDue)
                     val newPaid = min(totalAmt, cleanMoney(curPaid + applyAmt))
                     if (newPaid > curPaid) {
-                        val wasUnlinked = targetSaleSnap.getString("customerId").isNullOrBlank()
-                        if (wasUnlinked) unlinkedDueAdded = cleanMoney(unlinkedDueAdded + curDue)
+                        val existingTargetCustId = targetSaleSnap.getString("customerId")?.trim().orEmpty()
+                        val wasUnlinked = existingTargetCustId.isBlank()
+                        val targetLinkedToResolvedCust = existingCustSnap != null && existingTargetCustId == existingCustSnap.id
+                        if (wasUnlinked || !targetLinkedToResolvedCust) {
+                            unlinkedDueAdded = cleanMoney(unlinkedDueAdded + curDue)
+                        }
                         val saleUpdates = buildMap<String, Any> {
                             if (wasUnlinked) put("customerId", resolvedCustomerId)
                             put("amountPaid", newPaid)
@@ -1268,8 +1272,11 @@ class FirebaseRepository(
                     allOwnerSalesSnap.documents
                         .filter { doc ->
                             (doc.getString("status") ?: "COMPLETED") == "COMPLETED" &&
-                                doc.getString("customerId").isNullOrBlank() &&
-                                (doc.getString("customerName") ?: "").trim().equals(cleanName, ignoreCase = true)
+                                (
+                                    (doc.getString("customerId").isNullOrBlank() &&
+                                        (doc.getString("customerName") ?: "").trim().equals(cleanName, ignoreCase = true)) ||
+                                        (!saleId.isNullOrBlank() && doc.id == saleId)
+                                )
                         }
                         .sumOf { doc ->
                             val t = (doc.get("totalAmount") as? Number)?.toDouble() ?: 0.0
@@ -1407,8 +1414,12 @@ class FirebaseRepository(
                     val newPaid = min(totalAmt, cleanMoney(curPaid + applyAmt))
                     val newOut = cleanMoney((totalAmt - newPaid).coerceAtLeast(0.0))
                     val status = if (newOut <= 0.0) "PAID" else "PARTIAL"
-                    val wasUnlinked = targetPurchaseSnap.getString("supplierId").isNullOrBlank()
-                    if (wasUnlinked) unlinkedOutAdded = cleanMoney(unlinkedOutAdded + curOut)
+                    val existingTargetSuppId = targetPurchaseSnap.getString("supplierId")?.trim().orEmpty()
+                    val wasUnlinked = existingTargetSuppId.isBlank()
+                    val targetLinkedToResolvedSupp = existingSuppSnap != null && existingTargetSuppId == existingSuppSnap.id
+                    if (wasUnlinked || !targetLinkedToResolvedSupp) {
+                        unlinkedOutAdded = cleanMoney(unlinkedOutAdded + curOut)
+                    }
                     val purUpdates = buildMap<String, Any> {
                         if (wasUnlinked) put("supplierId", resolvedSupplierId)
                         put("amountPaid", newPaid)
@@ -1466,8 +1477,9 @@ class FirebaseRepository(
                 val totalUnlinkedOut = if (allOwnerPurchasesSnap != null) {
                     allOwnerPurchasesSnap.documents
                         .filter { doc ->
-                            doc.getString("supplierId").isNullOrBlank() &&
-                                (doc.getString("supplierName") ?: "").trim().equals(cleanName, ignoreCase = true)
+                            (doc.getString("supplierId").isNullOrBlank() &&
+                                (doc.getString("supplierName") ?: "").trim().equals(cleanName, ignoreCase = true)) ||
+                                (!purchaseId.isNullOrBlank() && doc.id == purchaseId)
                         }
                         .sumOf { doc ->
                             ((doc.get("outstanding") as? Number)?.toDouble() ?: 0.0).coerceAtLeast(0.0)

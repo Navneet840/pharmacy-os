@@ -20,6 +20,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -42,6 +43,7 @@ import com.example.ui.components.PharmacyWellCard
 import com.example.ui.components.SupportStatusPill
 import com.example.ui.components.pharmacyTextFieldColors
 import com.example.ui.theme.*
+import com.example.util.ChimeLevel
 import com.example.util.FeedbackEngine
 import com.example.viewmodel.MutationState
 
@@ -97,8 +99,10 @@ fun SettingsScreen(
     var showAddEmployeeDialog by remember { mutableStateOf(false) }
     var employeeToChangeRole by remember { mutableStateOf<Membership?>(null) }
     var activeLegalDoc by remember { mutableStateOf<LegalDocumentType?>(null) }
+    val context = LocalContext.current
     val soundEnabled by FeedbackEngine.soundEnabled.collectAsState()
     val hapticsEnabled by FeedbackEngine.hapticsEnabled.collectAsState()
+    val chimeLevel by FeedbackEngine.chimeLevel.collectAsState()
 
     Scaffold(
         containerColor = Background,
@@ -306,7 +310,7 @@ fun SettingsScreen(
                                         invoiceTerms = invoiceTerms.trim()
                                     )
                                     onUpdateStoreSettings(updated) {
-                                        FeedbackEngine.itemAdded()
+                                        FeedbackEngine.actionComplete()
                                         settingsSavedBanner = true
                                     }
                                 },
@@ -698,13 +702,72 @@ fun SettingsScreen(
                                         Spacer(modifier = Modifier.width(12.dp))
                                         Column {
                                             Text("Sound Effects", style = MaterialTheme.typography.titleSmall, color = OnBackground)
-                                            Text("Soft chimes on payments & taps", style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
+                                            Text("Crystal bell on bills & soft UI taps", style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
                                         }
                                     }
                                     Switch(
                                         checked = soundEnabled,
                                         onCheckedChange = { FeedbackEngine.setSoundEnabled(it) }
                                     )
+                                }
+
+                                if (soundEnabled) {
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    Text(
+                                        text = "Chime Loudness",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = OnSurfaceVariant
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        ChimeLevel.entries.forEach { level ->
+                                            FilterChip(
+                                                selected = chimeLevel == level,
+                                                onClick = { FeedbackEngine.setChimeLevel(level) },
+                                                label = { Text(level.label, style = MaterialTheme.typography.labelMedium) },
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .defaultMinSize(minHeight = 48.dp)
+                                                    .testTag("settings_chime_level_${level.name.lowercase()}")
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    val (mediaVol, _) = FeedbackEngine.getMediaVolumeInfo(context)
+                                    if (mediaVol == 0) {
+                                        PharmacyWellCard(
+                                            containerColor = WarningBg,
+                                            borderColor = Warning.copy(alpha = 0.35f)
+                                        ) {
+                                            Text(
+                                                text = "Phone Media volume is 0 — raise device Media volume to hear bell chimes.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Warning,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                    }
+                                    FilledTonalButton(
+                                        onClick = { FeedbackEngine.paymentSuccess() },
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = PrimaryContainer,
+                                            contentColor = OnPrimaryContainer
+                                        ),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("settings_test_chime_button")
+                                    ) {
+                                        Icon(Icons.Outlined.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Test Bill Bell Chime", style = MaterialTheme.typography.labelLarge)
+                                    }
                                 }
 
                                 HorizontalDivider(color = OutlineSubtle, modifier = Modifier.padding(vertical = 12.dp))

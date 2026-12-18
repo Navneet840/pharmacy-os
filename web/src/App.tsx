@@ -669,6 +669,7 @@ export function App() {
             suppliers={suppliers}
             onNavigate={setStoreTab}
             onOpenSaleInvoice={openSaleInvoice}
+            onCollectSaleDue={openSettleSale}
           />
         ) : null}
 
@@ -681,6 +682,7 @@ export function App() {
             customers={customers}
             sales={sales}
             onOpenSaleInvoice={openSaleInvoice}
+            onCollectSaleDue={openSettleSale}
             onNotify={notify}
           />
         ) : null}
@@ -777,7 +779,9 @@ export function App() {
 
       <TaxInvoiceModal
         invoice={activeInvoice}
-        onClose={() => setActiveInvoice(null)}
+        onClose={() => {
+          if (!settleTarget) setActiveInvoice(null);
+        }}
         onNotify={notify}
         onSettleInvoice={(inv) => {
           setSettleTarget({

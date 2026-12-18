@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.util.FeedbackEngine
 import com.example.util.GstTaxType
 import com.example.util.InvoiceDocumentManager
 import com.example.util.InvoiceKind
@@ -99,7 +100,10 @@ fun TaxInvoiceSheet(
                     ),
                     navigationIcon = {
                         IconButton(
-                            onClick = onDismiss,
+                            onClick = {
+                                FeedbackEngine.tap()
+                                onDismiss()
+                            },
                             modifier = Modifier.testTag("invoice_close_btn")
                         ) {
                             Icon(Icons.Default.Close, contentDescription = "Close invoice")
@@ -127,18 +131,23 @@ fun TaxInvoiceSheet(
                         IconButton(
                             onClick = {
                                 if (busyAction != null) return@IconButton
+                                FeedbackEngine.tap()
                                 scope.launch {
                                     busyAction = "DOWNLOAD"
                                     val pdfRes = InvoiceDocumentManager.generateTaxInvoicePdfFile(context, invoice)
                                     val savedMsg = pdfRes.fold(
                                         onSuccess = { file ->
                                             val dl = InvoiceDocumentManager.saveInvoiceToDownloads(context, file)
+                                            FeedbackEngine.actionComplete()
                                             dl.fold(
                                                 onSuccess = { name -> "Saved PDF to Downloads/PharmacyOS/$name" },
                                                 onFailure = { "PDF generated (${file.name})" }
                                             )
                                         },
-                                        onFailure = { "Failed to generate PDF: ${it.message}" }
+                                        onFailure = {
+                                            FeedbackEngine.error()
+                                            "Failed to generate PDF: ${it.message}"
+                                        }
                                     )
                                     busyAction = null
                                     snackbarHostState.showSnackbar(savedMsg)
@@ -156,11 +165,14 @@ fun TaxInvoiceSheet(
                         IconButton(
                             onClick = {
                                 if (busyAction != null) return@IconButton
+                                FeedbackEngine.tap()
                                 scope.launch {
                                     busyAction = "SHARE"
                                     val res = InvoiceDocumentManager.shareTaxInvoicePdf(context, invoice)
                                     busyAction = null
+                                    res.onSuccess { FeedbackEngine.actionComplete() }
                                     res.onFailure {
+                                        FeedbackEngine.error()
                                         snackbarHostState.showSnackbar("Share failed: ${it.message ?: "Unable to share"}")
                                     }
                                 }
@@ -177,11 +189,14 @@ fun TaxInvoiceSheet(
                         IconButton(
                             onClick = {
                                 if (busyAction != null) return@IconButton
+                                FeedbackEngine.tap()
                                 scope.launch {
                                     busyAction = "PRINT"
                                     val res = InvoiceDocumentManager.printTaxInvoice(context, invoice)
                                     busyAction = null
+                                    res.onSuccess { FeedbackEngine.actionComplete() }
                                     res.onFailure {
+                                        FeedbackEngine.error()
                                         snackbarHostState.showSnackbar("Print failed: ${it.message ?: "Unable to print"}")
                                     }
                                 }
@@ -218,7 +233,10 @@ fun TaxInvoiceSheet(
                                 "Collect Due ₹${InvoiceDocumentManager.formatMoney(invoice.outstanding)}"
                             }
                             Button(
-                                onClick = { onSettleInvoice(invoice) },
+                                onClick = {
+                                    FeedbackEngine.tap()
+                                    onSettleInvoice(invoice)
+                                },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = InvoiceGreen,
                                     contentColor = Color.White
@@ -241,17 +259,22 @@ fun TaxInvoiceSheet(
                         OutlinedButton(
                             onClick = {
                                 if (busyAction != null) return@OutlinedButton
+                                FeedbackEngine.tap()
                                 scope.launch {
                                     busyAction = "DOWNLOAD"
                                     val pdfRes = InvoiceDocumentManager.generateTaxInvoicePdfFile(context, invoice)
                                     val msg = pdfRes.fold(
                                         onSuccess = { file ->
+                                            FeedbackEngine.actionComplete()
                                             InvoiceDocumentManager.saveInvoiceToDownloads(context, file).fold(
                                                 onSuccess = { "Downloaded $it to Downloads/PharmacyOS" },
                                                 onFailure = { "Saved ${file.name}" }
                                             )
                                         },
-                                        onFailure = { "Failed: ${it.message}" }
+                                        onFailure = {
+                                            FeedbackEngine.error()
+                                            "Failed: ${it.message}"
+                                        }
                                     )
                                     busyAction = null
                                     snackbarHostState.showSnackbar(msg)
@@ -270,11 +293,14 @@ fun TaxInvoiceSheet(
                         OutlinedButton(
                             onClick = {
                                 if (busyAction != null) return@OutlinedButton
+                                FeedbackEngine.tap()
                                 scope.launch {
                                     busyAction = "SHARE"
                                     val res = InvoiceDocumentManager.shareTaxInvoicePdf(context, invoice)
                                     busyAction = null
+                                    res.onSuccess { FeedbackEngine.actionComplete() }
                                     res.onFailure {
+                                        FeedbackEngine.error()
                                         snackbarHostState.showSnackbar(it.message ?: "Share failed")
                                     }
                                 }
@@ -292,11 +318,14 @@ fun TaxInvoiceSheet(
                         Button(
                             onClick = {
                                 if (busyAction != null) return@Button
+                                FeedbackEngine.tap()
                                 scope.launch {
                                     busyAction = "PRINT"
                                     val res = InvoiceDocumentManager.printTaxInvoice(context, invoice)
                                     busyAction = null
+                                    res.onSuccess { FeedbackEngine.actionComplete() }
                                     res.onFailure {
+                                        FeedbackEngine.error()
                                         snackbarHostState.showSnackbar(it.message ?: "Print failed")
                                     }
                                 }

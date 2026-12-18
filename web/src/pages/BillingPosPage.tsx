@@ -8,6 +8,7 @@ import {
   Sparkles,
   Loader2,
   ReceiptIndianRupee,
+  IndianRupee,
 } from 'lucide-react';
 import {
   calculateInclusiveLine,
@@ -74,6 +75,7 @@ interface BillingPosPageProps {
   customers: Customer[];
   sales: Sale[];
   onOpenSaleInvoice: (sale: Sale) => void;
+  onCollectSaleDue?: (sale: Sale) => void;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
@@ -85,6 +87,7 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
   customers,
   sales,
   onOpenSaleInvoice,
+  onCollectSaleDue,
   onNotify,
 }) => {
   const [dictionary, setDictionary] = useState<DictionaryMedicine[]>([]);
@@ -208,9 +211,13 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
   }, [cart, taxType]);
 
   const effectivePaid = useMemo(() => {
-    if (paymentMethod === 'Dues') return cleanMoney(Number(amountPaidInput || 0));
-    if (amountPaidInput.trim() === '') return cartSummary.grossTotal;
-    return cleanMoney(Number(amountPaidInput || 0));
+    const raw =
+      paymentMethod === 'Dues'
+        ? Number(amountPaidInput || 0)
+        : amountPaidInput.trim() === ''
+          ? cartSummary.grossTotal
+          : Number(amountPaidInput || 0);
+    return cleanMoney(Math.min(cartSummary.grossTotal, Math.max(0, raw)));
   }, [amountPaidInput, cartSummary.grossTotal, paymentMethod]);
 
   const handleCheckout = async () => {
@@ -563,18 +570,37 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
                 <span className="text-[11px] text-mineral-muted">Click any recent bill to print / save PDF</span>
               </div>
               <div className="flex flex-wrap gap-2">
-                {sales.slice(0, 6).map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => onOpenSaleInvoice(s)}
-                    className={secondaryBtnClass}
-                  >
-                    <Printer className="h-3.5 w-3.5 text-mineral-primary" />
-                    <span className="font-mono font-bold">{s.invoiceNumber}</span>
-                    <span>• {formatINR(s.totalAmount, false)}</span>
-                  </button>
-                ))}
+                {sales.slice(0, 6).map((s) => {
+                  const due = cleanMoney(Math.max(0, s.totalAmount - s.amountPaid));
+                  return (
+                    <div key={s.id} className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onOpenSaleInvoice(s)}
+                        className={secondaryBtnClass}
+                      >
+                        <Printer className="h-3.5 w-3.5 text-mineral-primary" />
+                        <span className="font-mono font-bold">{s.invoiceNumber}</span>
+                        <span>• {formatINR(s.totalAmount, false)}</span>
+                        {s.status === 'COMPLETED' && due > 0.01 ? (
+                          <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-800">
+                            Due {formatINR(due, false)}
+                          </span>
+                        ) : null}
+                      </button>
+                      {s.status === 'COMPLETED' && due > 0.01 && onCollectSaleDue ? (
+                        <button
+                          type="button"
+                          onClick={() => onCollectSaleDue(s)}
+                          title={`Collect Due from ${s.customerName}`}
+                          className="inline-flex items-center gap-1 rounded-xl border border-amber-500/40 bg-amber-50 px-2.5 py-2 text-xs font-extrabold text-amber-800 hover:bg-amber-100"
+                        >
+                          <IndianRupee className="h-3 w-3" /> Collect
+                        </button>
+                      ) : null}
+                    </div>
+                  );
+                })}
               </div>
             </MineralCard>
           ) : null}
@@ -627,7 +653,7 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
 
           {/* Customer Selector */}
           <div className="grid grid-cols-2 gap-2.5">
-            <div>
+            <div className={!selectedCustomerId ? '' : 'col-span-2'}>
               <label className={labelClass}>Customer</label>
               <select
                 value={selectedCustomerId}
@@ -656,27 +682,20 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
                   className={inputClass}
                 />
               </div>
-            ) : (
-              <div>
-                <label className={labelClass}>Payment Mode</label>
-                <select
-                  value={paymentMethod}
-                  onChange={(e) => {
-                    const m = e.target.value;
-                    setPaymentMethod(m);
-                    if (m === 'Dues') setAmountPaidInput('0');
-                    else if (amountPaidInput === '0') setAmountPaidInput('');
-                  }}
-                  className={inputClass}
-                >
-                  <option>Cash</option>
-                  <option>UPI</option>
-                  <option>Card</option>
-                  <option>Dues</option>
-                </select>
-              </div>
-            )}
+            ) : null}
           </div>
+
+          {selectedCustomerId ? (
+            (() => {
+              const selCust = customers.find((c) => c.id === selectedCustomerId);
+              if (!selCust || selCust.balance <= 0.01) return null;
+              return (
+                <div className="rounded-xl border border-amber-500/35 bg-amber-50 px-3 py-1.5 text-[11px] font-bold text-amber-800">
+                  Existing Khata Balance: {formatINR(selCust.balance)}
+                </div>
+              );
+            })()
+          ) : null}
 
           <div>
             <label className={labelClass}>Place of Supply (Optional)</label>
@@ -688,7 +707,8 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
             />
           </div>
 
-          {!selectedCustomerId ? (
+          <div>
+            <label className={labelClass}>Payment Mode (Select Dues for Credit / Khata)</label>
             <div className="grid grid-cols-4 gap-1.5">
               {['Cash', 'UPI', 'Card', 'Dues'].map((m) => (
                 <button
@@ -711,7 +731,7 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
                 </button>
               ))}
             </div>
-          ) : null}
+          </div>
 
           {/* Cart Items */}
           <div className="space-y-2 max-h-64 overflow-y-auto pr-1">

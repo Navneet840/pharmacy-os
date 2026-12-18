@@ -56,7 +56,8 @@ fun DashboardScreen(
     onNavigateToReports: () -> Unit,
     onNavigateToSettings: () -> Unit,
     onNavigateToAdmin: (() -> Unit)? = null,
-    onOpenSaleInvoice: (Sale) -> Unit = {}
+    onOpenSaleInvoice: (Sale) -> Unit = {},
+    onCollectSaleDue: (Sale) -> Unit = {}
 ) {
     var showStockAlertCenter by remember { mutableStateOf(false) }
     val now = remember { System.currentTimeMillis() }
@@ -73,8 +74,21 @@ fun DashboardScreen(
 
     val todaySales = remember(sales) { sales.filter { it.timestamp >= startOfToday } }
     val todayRevenue = remember(todaySales) { todaySales.sumOf { it.totalAmount } }
-    val totalCustomerDues = remember(customers) { customers.sumOf { it.balance } }
-    val customersWithDuesCount = remember(customers) { customers.count { it.balance > 0 } }
+    val knownCustomerIds = remember(customers) { customers.map { it.id }.toSet() }
+    val unlinkedDueSales = remember(sales, knownCustomerIds) {
+        sales.filter { s ->
+            val due = (s.totalAmount - s.amountPaid).coerceAtLeast(0.0)
+            val hasLinkedCustomer = s.customerId.isNotBlank() && s.customerId in knownCustomerIds
+            !hasLinkedCustomer && due >= 0.01 && s.status != "RETURNED"
+        }
+    }
+    val totalCustomerDues = remember(customers, unlinkedDueSales) {
+        customers.sumOf { if (it.balance >= 0.01) it.balance else 0.0 } +
+            unlinkedDueSales.sumOf { (it.totalAmount - it.amountPaid).coerceAtLeast(0.0) }
+    }
+    val customersWithDuesCount = remember(customers, unlinkedDueSales) {
+        customers.count { it.balance >= 0.01 } + unlinkedDueSales.size
+    }
 
     val lowStockCount = remember(products, storeSettings.lowStockThreshold) {
         products.count { it.totalStock in 1..storeSettings.lowStockThreshold }
@@ -506,8 +520,9 @@ fun DashboardScreen(
                         PharmacyCard {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 recentSales.forEachIndexed { index, sale ->
-                                    val isPaid = sale.amountPaid >= sale.totalAmount
-                                    val balanceDue = sale.totalAmount - sale.amountPaid
+                                    val balanceDue = (sale.totalAmount - sale.amountPaid).coerceAtLeast(0.0)
+                                    val isReturned = sale.status == "RETURNED"
+                                    val isPaid = isReturned || balanceDue < 0.01
 
                                     Row(
                                         modifier = Modifier
@@ -577,18 +592,35 @@ fun DashboardScreen(
                                                 )
                                                 Spacer(modifier = Modifier.height(4.dp))
                                                 PharmacyBadgePill(
-                                                    text = if (isPaid) "Paid" else "Due ₹${"%,.0f".format(balanceDue)}",
-                                                    containerColor = if (isPaid) SuccessBg else ErrorBg,
-                                                    contentColor = if (isPaid) Success else Error,
+                                                    text = if (isReturned) "Returned" else if (isPaid) "Paid" else "Due ₹${"%,.0f".format(balanceDue)}",
+                                                    containerColor = if (isReturned) SurfaceWell else if (isPaid) SuccessBg else ErrorBg,
+                                                    contentColor = if (isReturned) OnSurfaceVariant else if (isPaid) Success else Error,
                                                     shape = RoundedCornerShape(6.dp)
                                                 )
+                                            }
+                                            if (!isPaid && !isReturned) {
+                                                FilledTonalButton(
+                                                    onClick = {
+                                                        FeedbackEngine.tap()
+                                                        onCollectSaleDue(sale)
+                                                    },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                    modifier = Modifier
+                                                        .defaultMinSize(minHeight = 48.dp)
+                                                        .testTag("dashboard_bill_collect_btn_${sale.id}")
+                                                ) {
+                                                    Text("Collect", style = MaterialTheme.typography.labelMedium)
+                                                }
                                             }
                                             IconButton(
                                                 onClick = {
                                                     FeedbackEngine.tap()
                                                     onOpenSaleInvoice(sale)
                                                 },
-                                                modifier = Modifier.testTag("dashboard_bill_invoice_btn_${sale.id}")
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .testTag("dashboard_bill_invoice_btn_${sale.id}")
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Outlined.Description,

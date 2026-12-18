@@ -43,6 +43,7 @@ interface DashboardPageProps {
   suppliers: Supplier[];
   onNavigate: (tab: StoreNavTab) => void;
   onOpenSaleInvoice: (sale: Sale) => void;
+  onCollectSaleDue?: (sale: Sale) => void;
 }
 
 export const DashboardPage: React.FC<DashboardPageProps> = ({
@@ -55,6 +56,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   suppliers,
   onNavigate,
   onOpenSaleInvoice,
+  onCollectSaleDue,
 }) => {
   const now = Date.now();
   const todayKey = todayDateKey(now);
@@ -74,8 +76,17 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       .sort((a, b) => a.expiryDate - b.expiryDate)
       .map((b) => ({ batch: b, productName: productById.get(b.productId)?.name || 'Medicine' }));
 
-    const customerDues = customers.reduce((s, c) => s + c.balance, 0);
-    const supplierPayables = suppliers.reduce((s, sp) => s + sp.balance, 0);
+    const knownCustIds = new Set(customers.map((c) => c.id));
+    const unlinkedCustomerDues = sales
+      .filter((s) => s.status === 'COMPLETED' && (!s.customerId || !knownCustIds.has(s.customerId)))
+      .reduce((acc, s) => acc + Math.max(0, s.totalAmount - s.amountPaid), 0);
+    const knownSuppIds = new Set(suppliers.map((sp) => sp.id));
+    const unlinkedSupplierPayables = purchases
+      .filter((p) => p.outstanding > 0.01 && (!p.supplierId || !knownSuppIds.has(p.supplierId)))
+      .reduce((acc, p) => acc + p.outstanding, 0);
+
+    const customerDues = customers.reduce((s, c) => s + c.balance, 0) + unlinkedCustomerDues;
+    const supplierPayables = suppliers.reduce((s, sp) => s + sp.balance, 0) + unlinkedSupplierPayables;
 
     // 7-day counter sales trend
     const dailyTotals = new Map<string, { total: number; count: number }>();
@@ -114,7 +125,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       maxDayTotal,
       sevenDayTotal,
     };
-  }, [batches, customers, now, products, sales, settings.lowStockThreshold, suppliers, todayKey]);
+  }, [batches, customers, now, products, purchases, sales, settings.lowStockThreshold, suppliers, todayKey]);
 
   return (
     <div className="space-y-5">
@@ -390,41 +401,58 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 </tr>
               </thead>
               <tbody>
-                {sales.slice(0, 8).map((sale) => (
-                  <tr
-                    key={sale.id}
-                    onClick={() => onOpenSaleInvoice(sale)}
-                    className={`${tableBodyRowClass} cursor-pointer`}
-                  >
-                    <td className="px-5 py-3 font-mono font-bold text-mineral-primary">{sale.invoiceNumber}</td>
-                    <td className="px-4 py-3 font-bold text-mineral-ink">{sale.customerName}</td>
-                    <td className="px-4 py-3 text-mineral-muted">{sale.items.length} lines</td>
-                    <td className="px-4 py-3">
-                      <StatusBadge label={sale.paymentMethod} tone="neutral" />
-                    </td>
-                    <td className="px-4 py-3 text-mineral-muted">{formatDateTime(sale.timestamp)}</td>
-                    <td className="px-4 py-3 text-right">
-                      <div className="font-extrabold tabular-nums text-mineral-ink">{formatINR(sale.totalAmount)}</div>
-                      {sale.amountPaid < sale.totalAmount ? (
-                        <div className="text-[11px] font-bold text-mineral-warning tabular-nums">
-                          Due {formatINR(sale.totalAmount - sale.amountPaid)}
+                {sales.slice(0, 8).map((sale) => {
+                  const due = Math.max(0, sale.totalAmount - sale.amountPaid);
+                  return (
+                    <tr
+                      key={sale.id}
+                      onClick={() => onOpenSaleInvoice(sale)}
+                      className={`${tableBodyRowClass} cursor-pointer`}
+                    >
+                      <td className="px-5 py-3 font-mono font-bold text-mineral-primary">{sale.invoiceNumber}</td>
+                      <td className="px-4 py-3 font-bold text-mineral-ink">{sale.customerName}</td>
+                      <td className="px-4 py-3 text-mineral-muted">{sale.items.length} lines</td>
+                      <td className="px-4 py-3">
+                        <StatusBadge label={sale.paymentMethod} tone="neutral" />
+                      </td>
+                      <td className="px-4 py-3 text-mineral-muted">{formatDateTime(sale.timestamp)}</td>
+                      <td className="px-4 py-3 text-right">
+                        <div className="font-extrabold tabular-nums text-mineral-ink">{formatINR(sale.totalAmount)}</div>
+                        {sale.status === 'COMPLETED' && due > 0.01 ? (
+                          <div className="text-[11px] font-bold text-mineral-warning tabular-nums">
+                            Due {formatINR(due)}
+                          </div>
+                        ) : null}
+                      </td>
+                      <td className="px-5 py-3 text-right">
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          {sale.status === 'COMPLETED' && due > 0.01 && onCollectSaleDue ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onCollectSaleDue(sale);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-50 px-2.5 py-1 text-[11px] font-extrabold text-amber-800 hover:bg-amber-100"
+                            >
+                              <IndianRupee className="h-3 w-3" /> Collect
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenSaleInvoice(sale);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-mineral-outline bg-white px-2.5 py-1 text-[11px] font-bold text-mineral-primary hover:border-mineral-primary hover:bg-mineral-well"
+                          >
+                            <FileText className="h-3.5 w-3.5" /> Invoice
+                          </button>
                         </div>
-                      ) : null}
-                    </td>
-                    <td className="px-5 py-3 text-right">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onOpenSaleInvoice(sale);
-                        }}
-                        className="inline-flex items-center gap-1 rounded-lg border border-mineral-outline bg-white px-2.5 py-1 text-[11px] font-bold text-mineral-primary hover:border-mineral-primary hover:bg-mineral-well"
-                      >
-                        <FileText className="h-3.5 w-3.5" /> Invoice
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           )}

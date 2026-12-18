@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { X, AlertCircle, CheckCircle2, ZoomIn, Minus, Plus } from 'lucide-react';
 import { safeImageDataUrl } from '../lib/security';
 
@@ -227,9 +228,9 @@ export const Modal: React.FC<{
   children: React.ReactNode;
 }> = ({ open, onClose, title, subtitle, maxWidth = 'max-w-xl', children }) => {
   if (!open) return null;
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px] no-print"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px] no-print"
       onClick={onClose}
     >
       <div
@@ -252,7 +253,8 @@ export const Modal: React.FC<{
         </div>
         <div className="p-5">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 };
 
@@ -286,9 +288,9 @@ export const ImageLightbox: React.FC<{
   onClose: () => void;
 }> = ({ src, onClose }) => {
   if (!src) return null;
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/85 p-4 no-print"
+      className="fixed inset-0 z-[80] flex items-center justify-center bg-black/85 p-4 no-print"
       onClick={onClose}
     >
       <button
@@ -305,7 +307,8 @@ export const ImageLightbox: React.FC<{
         className="max-h-[90vh] max-w-[92vw] rounded-xl border border-white/20 bg-white object-contain shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       />
-    </div>
+    </div>,
+    document.body,
   );
 };
 
@@ -316,8 +319,8 @@ export const ToastBanner: React.FC<{
 }> = ({ error, success, onDismiss }) => {
   if (!error && !success) return null;
   const isErr = Boolean(error);
-  return (
-    <div className="fixed bottom-5 right-5 z-50 max-w-md no-print">
+  return createPortal(
+    <div className="fixed bottom-5 right-5 z-[90] max-w-md no-print">
       <div
         className={`flex items-start gap-3 rounded-2xl border px-4 py-3 shadow-xl ${
           isErr
@@ -331,7 +334,8 @@ export const ToastBanner: React.FC<{
           <X className="h-4 w-4" />
         </button>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 };
 

@@ -753,7 +753,7 @@ fun InventoryScreen(
                     onAddProduct(
                         name, code, hsnCode, genericName, category, manufacturer, unit, cost, mrp, reorder, gstRate
                     ) {
-                        FeedbackEngine.itemAdded()
+                        FeedbackEngine.actionComplete()
                         showAddMedicineDialog = false
                         prefillDictionaryEntry = null
                         onDone(true, null)
@@ -800,7 +800,7 @@ fun InventoryScreen(
             product = product,
             onDismiss = { showAddBatchDialogForProduct = null },
             onSuccess = { batchNum ->
-                FeedbackEngine.itemAdded()
+                FeedbackEngine.actionComplete()
                 showAddBatchDialogForProduct = null
                 coroutineScope.launch {
                     snackbarHostState.showSnackbar("Batch $batchNum added for ${product.name}")
@@ -817,7 +817,7 @@ fun InventoryScreen(
             batch = batch,
             onDismiss = { showStockAdjustmentDialog = null },
             onSuccess = {
-                FeedbackEngine.itemAdded()
+                FeedbackEngine.actionComplete()
                 showStockAdjustmentDialog = null
                 coroutineScope.launch {
                     snackbarHostState.showSnackbar("Stock updated for ${product.name}")
