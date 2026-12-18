@@ -14,6 +14,7 @@ import {
   MetricWell,
   MineralCard,
   Modal,
+  QtyStepperInput,
   StatusBadge,
   inputClass,
   labelClass,
@@ -66,6 +67,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
   const [bQty, setBQty] = useState('20');
   const [bBuy, setBBuy] = useState('');
   const [bSell, setBSell] = useState('');
+  const [bMfg, setBMfg] = useState('');
   const [bExpiry, setBExpiry] = useState('');
   const [savingBatch, setSavingBatch] = useState(false);
 
@@ -194,11 +196,13 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
     if (!batchModalProduct || savingBatch) return;
     setSavingBatch(true);
     try {
+      const mfgMs = bMfg ? new Date(bMfg).getTime() : 0;
       const expMs = bExpiry ? new Date(bExpiry).getTime() : Date.now() + 365 * DAY_MS;
       await createBatchRecord({
         tenantId,
         productId: batchModalProduct.id,
         batchNumber: bNo,
+        mfgDate: mfgMs > 0 ? mfgMs : undefined,
         expiryDate: expMs,
         purchasePrice: Number(bBuy) || batchModalProduct.purchasePrice,
         sellingPrice: Number(bSell) || batchModalProduct.sellingPrice,
@@ -368,6 +372,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
                                 setBBuy(String(p.purchasePrice));
                                 setBSell(String(p.sellingPrice));
                                 setBQty('20');
+                                setBMfg('');
                                 setBExpiry('');
                               }}
                               className="inline-flex items-center gap-1 rounded-lg border border-mineral-outline bg-white px-2.5 py-1.5 text-xs font-semibold text-mineral-ink hover:border-mineral-primary hover:bg-mineral-well"
@@ -400,6 +405,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
                                     <div>
                                       <div className="font-mono text-xs font-bold text-mineral-ink">{b.batchNumber}</div>
                                       <div className="text-[11px] text-mineral-muted">
+                                        {b.mfgDate > 0 ? `MFG: ${formatDate(b.mfgDate)} • ` : ''}
                                         Exp: {formatDate(b.expiryDate)} • MRP {formatINR(b.sellingPrice)}
                                       </div>
                                       <div className="text-xs font-bold text-mineral-primary mt-0.5 tabular-nums">
@@ -561,17 +567,26 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
       >
         <form onSubmit={handleCreateBatch} className="space-y-3">
           <div className="grid grid-cols-2 gap-3">
-            <div>
+            <div className="col-span-2">
               <label className={labelClass}>Batch Number</label>
               <input required value={bNo} onChange={(e) => setBNo(e.target.value)} className={inputClass} />
+            </div>
+            <div>
+              <label className={labelClass}>MFG Date (Optional)</label>
+              <input type="date" value={bMfg} onChange={(e) => setBMfg(e.target.value)} className={inputClass} />
             </div>
             <div>
               <label className={labelClass}>Expiry Date</label>
               <input type="date" required value={bExpiry} onChange={(e) => setBExpiry(e.target.value)} className={inputClass} />
             </div>
             <div>
-              <label className={labelClass}>Quantity</label>
-              <input type="number" min="1" required value={bQty} onChange={(e) => setBQty(e.target.value)} className={inputClass} />
+              <label className={labelClass}>Quantity (+/- or type)</label>
+              <QtyStepperInput
+                min={1}
+                value={Math.max(1, Math.trunc(Number(bQty) || 10))}
+                ariaLabel="Batch quantity"
+                onChange={(val) => setBQty(String(val))}
+              />
             </div>
             <div>
               <label className={labelClass}>MRP / Selling (₹)</label>
@@ -600,7 +615,13 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
         <form onSubmit={handleAdjustStock} className="space-y-3">
           <div>
             <label className={labelClass}>Quantity Change (+ to add, - to deduct)</label>
-            <input type="number" required value={adjDelta} onChange={(e) => setAdjDelta(e.target.value)} className={inputClass} />
+            <QtyStepperInput
+              allowNegative
+              min={-(adjustTarget?.batch.quantity || 99999)}
+              value={Math.trunc(Number(adjDelta) || 0)}
+              ariaLabel="Quantity change"
+              onChange={(val) => setAdjDelta(String(val))}
+            />
           </div>
           <div>
             <label className={labelClass}>Reason</label>

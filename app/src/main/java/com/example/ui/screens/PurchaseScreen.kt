@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -9,6 +10,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -26,6 +28,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.domain.models.Product
 import com.example.domain.models.Purchase
+import com.example.domain.models.PurchaseItem
 import com.example.domain.models.StoreSettings
 import com.example.domain.models.Supplier
 import com.example.ui.components.MedicineDictionaryPopup
@@ -43,6 +46,7 @@ import com.example.ui.theme.*
 import com.example.util.FeedbackEngine
 import com.example.util.GstTaxEngine
 import com.example.util.GstTaxType
+import com.example.util.InvoiceDocumentManager
 import com.example.util.MedicineDictionary
 import com.example.util.MedicineSearchHit
 import com.example.viewmodel.MutationState
@@ -50,17 +54,23 @@ import java.text.SimpleDateFormat
 import java.util.*
 import kotlin.math.abs
 
+enum class PurchasePaymentMode { PAID, PARTIAL, UDHAR }
+
 data class PurchaseCartItem(
     val product: Product,
     val batchNumber: String,
+    val mfgDate: Long = 0L,
     val expiryDate: Long,
     val quantity: Int,
     val purchasePrice: Double,
     val sellingPrice: Double,
+    val discountPercent: Double = 0.0,
     val hsnCode: String = product.hsnCode.ifBlank { "3004" },
     val gstRate: Double = product.taxRate
 ) {
-    val subtotal: Double get() = quantity * purchasePrice
+    val grossBeforeDiscount: Double get() = GstTaxEngine.cleanMoney(quantity * purchasePrice)
+    val discountAmount: Double get() = GstTaxEngine.cleanMoney(grossBeforeDiscount * discountPercent.coerceIn(0.0, 100.0) / 100.0)
+    val subtotal: Double get() = GstTaxEngine.cleanMoney((grossBeforeDiscount - discountAmount).coerceAtLeast(0.0))
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -71,8 +81,8 @@ fun PurchaseScreen(
     suppliers: List<Supplier>,
     storeSettings: StoreSettings = StoreSettings(),
     mutationState: MutationState,
-    onSubmitPurchase: (supplierId: String?, supplierName: String, invoiceNumber: String, purchaseDate: Long, items: List<Map<String, Any>>, amountPaid: Double, paymentMethod: String, taxType: String, onSuccess: (String) -> Unit) -> Unit,
-    onAddSupplier: (name: String, phone: String, email: String, address: String, gstin: String, onSuccess: () -> Unit) -> Unit,
+    onSubmitPurchase: (supplierId: String?, supplierName: String, invoiceNumber: String, purchaseDate: Long, items: List<Map<String, Any>>, amountPaid: Double, paymentMethod: String, taxType: String, placeOfSupply: String, onSuccess: (String) -> Unit) -> Unit,
+    onAddSupplier: (name: String, phone: String, email: String, address: String, gstin: String, contactPerson: String, drugLicenseNumber: String, placeOfSupply: String, onSuccess: () -> Unit) -> Unit,
     onQuickCreateDictionaryProduct: ((
         name: String,
         genericName: String,
@@ -86,7 +96,9 @@ fun PurchaseScreen(
         onSuccess: (Product) -> Unit
     ) -> Unit)? = null,
     onNavigateBack: () -> Unit,
-    onClearMutationState: () -> Unit
+    onClearMutationState: () -> Unit,
+    onOpenPurchaseInvoice: (Purchase) -> Unit = {},
+    onPayPurchase: (Purchase) -> Unit = {}
 ) {
     val context = LocalContext.current
     val dictionaryEntries = remember(context) { MedicineDictionary.ensureLoaded(context) }
@@ -95,15 +107,18 @@ fun PurchaseScreen(
 
     var selectedSupplier by remember { mutableStateOf<Supplier?>(null) }
     var invoiceNumber by remember { mutableStateOf("") }
+    var placeOfSupplyText by remember(storeSettings.placeOfSupply) { mutableStateOf(storeSettings.placeOfSupply) }
     var showAddSupplierDialog by remember { mutableStateOf(false) }
 
     var selectedProduct by remember { mutableStateOf<Product?>(null) }
     var medicineSearch by remember { mutableStateOf("") }
     var batchNumber by remember { mutableStateOf("") }
+    var mfgDateText by remember { mutableStateOf("") }
     var expiryMonthsAhead by remember { mutableStateOf("12") }
     var quantityText by remember { mutableStateOf("10") }
     var purchasePriceText by remember { mutableStateOf("") }
     var sellingPriceText by remember { mutableStateOf("") }
+    var itemDiscountText by remember { mutableStateOf("0") }
     var itemHsnCode by remember { mutableStateOf("3004") }
     var itemGstRate by remember { mutableDoubleStateOf(storeSettings.taxRate) }
 
@@ -111,9 +126,11 @@ fun PurchaseScreen(
     var gstApplied by remember(storeSettings.gstEnabled) { mutableStateOf(storeSettings.gstEnabled) }
     var selectedTaxType by remember { mutableStateOf(GstTaxType.INTRA_STATE) }
     val effectiveTaxType = if (gstApplied) selectedTaxType else GstTaxType.NO_GST
+    var purchasePayMode by remember { mutableStateOf(PurchasePaymentMode.PAID) }
     var paymentMethod by remember { mutableStateOf("Bank Transfer") }
     var amountPaidText by remember { mutableStateOf("") }
     var completedPurchaseId by remember { mutableStateOf<String?>(null) }
+    var completedPurchaseSnapshot by remember { mutableStateOf<Purchase?>(null) }
 
     val gstSummary = remember(cart.toList(), effectiveTaxType) {
         val lines = cart.map { item ->
@@ -128,7 +145,12 @@ fun PurchaseScreen(
         GstTaxEngine.summarizeLines(lines, effectiveTaxType)
     }
     val totalPurchaseAmount = gstSummary.grossTotal
-    val effectiveAmountPaid = amountPaidText.toDoubleOrNull() ?: totalPurchaseAmount
+    val effectiveAmountPaid = when (purchasePayMode) {
+        PurchasePaymentMode.PAID -> totalPurchaseAmount
+        PurchasePaymentMode.UDHAR -> 0.0
+        PurchasePaymentMode.PARTIAL -> (amountPaidText.toDoubleOrNull() ?: 0.0).coerceIn(0.0, totalPurchaseAmount)
+    }
+    val effectivePaymentMethod = if (purchasePayMode == PurchasePaymentMode.UDHAR) "Credit (Udhar)" else paymentMethod
 
     val dictionaryHits = remember(medicineSearch, products, dictionaryEntries) {
         if (medicineSearch.isBlank()) {
@@ -199,31 +221,105 @@ fun PurchaseScreen(
                         Button(
                             onClick = {
                                 if (cart.isNotEmpty()) {
+                                    val resolvedInvoiceNo = invoiceNumber.ifBlank { "PUR-${System.currentTimeMillis().toString().takeLast(6)}" }
+                                    val nowMs = System.currentTimeMillis()
                                     val itemsPayload = cart.map {
                                         mapOf(
                                             "productId" to it.product.id,
                                             "productName" to it.product.name,
                                             "batchNumber" to it.batchNumber,
+                                            "mfgDate" to it.mfgDate,
                                             "expiryDate" to it.expiryDate,
                                             "hsnCode" to it.hsnCode,
+                                            "unit" to it.product.unit.ifBlank { "PCS" },
                                             "gstRate" to if (gstApplied) it.gstRate else 0.0,
                                             "quantity" to it.quantity,
+                                            "mrp" to it.sellingPrice,
+                                            "discountPercent" to it.discountPercent,
+                                            "discountAmount" to it.discountAmount,
                                             "purchasePrice" to it.purchasePrice,
                                             "sellingPrice" to it.sellingPrice
                                         )
                                     }
                                     val suppName = selectedSupplier?.name ?: "General Supplier"
+                                    val snapItems = cart.map { item ->
+                                        val rateUsed = if (gstApplied) item.gstRate else 0.0
+                                        val computed = GstTaxEngine.calculateInclusiveLine(
+                                            grossAmount = item.subtotal,
+                                            gstRate = rateUsed,
+                                            quantity = item.quantity,
+                                            hsnCode = item.hsnCode,
+                                            taxType = effectiveTaxType
+                                        )
+                                        PurchaseItem(
+                                            productId = item.product.id,
+                                            productName = item.product.name,
+                                            hsnCode = item.hsnCode,
+                                            unit = item.product.unit.ifBlank { "PCS" },
+                                            gstRate = rateUsed,
+                                            batchNumber = item.batchNumber,
+                                            mfgDate = item.mfgDate,
+                                            expiryDate = item.expiryDate,
+                                            quantity = item.quantity,
+                                            mrp = item.sellingPrice,
+                                            discountPercent = item.discountPercent,
+                                            discountAmount = item.discountAmount,
+                                            purchasePrice = item.purchasePrice,
+                                            sellingPrice = item.sellingPrice,
+                                            taxableAmount = computed.taxableAmount,
+                                            cgstAmount = computed.cgstAmount,
+                                            sgstAmount = computed.sgstAmount,
+                                            igstAmount = computed.igstAmount,
+                                            taxAmount = computed.taxAmount,
+                                            subtotal = item.subtotal
+                                        )
+                                    }
+                                    val paidSnap = effectiveAmountPaid
+                                    val outSnap = GstTaxEngine.cleanMoney((totalPurchaseAmount - paidSnap).coerceAtLeast(0.0))
+                                    val payStatusSnap = when {
+                                        outSnap <= 0.0 -> "PAID"
+                                        paidSnap > 0.0 -> "PARTIAL"
+                                        else -> "UNPAID"
+                                    }
+                                    val snapPurchase = Purchase(
+                                        invoiceNumber = resolvedInvoiceNo,
+                                        supplierId = selectedSupplier?.id ?: "",
+                                        supplierName = suppName,
+                                        supplierContactPerson = selectedSupplier?.contactPerson ?: "",
+                                        supplierPhone = selectedSupplier?.phone ?: "",
+                                        supplierAddress = selectedSupplier?.address ?: "",
+                                        supplierGstin = selectedSupplier?.gstin ?: "",
+                                        supplierDlNo = selectedSupplier?.drugLicenseNumber ?: "",
+                                        placeOfSupply = placeOfSupplyText.trim(),
+                                        purchaseDate = nowMs,
+                                        items = snapItems,
+                                        taxType = effectiveTaxType.code,
+                                        taxableAmount = gstSummary.taxableTotal,
+                                        totalDiscount = cart.sumOf { it.discountAmount },
+                                        cgstAmount = gstSummary.cgstTotal,
+                                        sgstAmount = gstSummary.sgstTotal,
+                                        igstAmount = gstSummary.igstTotal,
+                                        totalTax = gstSummary.taxTotal,
+                                        totalAmount = totalPurchaseAmount,
+                                        amountPaid = paidSnap,
+                                        outstanding = outSnap,
+                                        paymentStatus = payStatusSnap,
+                                        paymentMethod = effectivePaymentMethod,
+                                        timestamp = nowMs
+                                    )
                                     onSubmitPurchase(
                                         selectedSupplier?.id,
                                         suppName,
-                                        invoiceNumber.ifBlank { "PUR-${System.currentTimeMillis().toString().takeLast(6)}" },
-                                        System.currentTimeMillis(),
+                                        resolvedInvoiceNo,
+                                        nowMs,
                                         itemsPayload,
-                                        effectiveAmountPaid,
-                                        paymentMethod,
-                                        effectiveTaxType.code
+                                        paidSnap,
+                                        effectivePaymentMethod,
+                                        effectiveTaxType.code,
+                                        placeOfSupplyText.trim()
                                     ) { id ->
                                         FeedbackEngine.paymentSuccess()
+                                        completedPurchaseSnapshot = snapPurchase.copy(id = id)
                                         completedPurchaseId = id
                                     }
                                 }
@@ -290,8 +386,8 @@ fun PurchaseScreen(
 
                                 if (suppliers.isEmpty()) {
                                     Text(
-                                        "No suppliers saved yet. Tap New Supplier above.",
-                                        color = Warning,
+                                        "No saved suppliers yet. Leave unselected for General Supplier (auto-Khata on Udhar) or tap New Supplier.",
+                                        color = OnSurfaceVariant,
                                         style = MaterialTheme.typography.bodySmall
                                     )
                                 } else {
@@ -302,30 +398,58 @@ fun PurchaseScreen(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         suppliers.forEach { s ->
+                                            val isSelected = selectedSupplier?.id == s.id
                                             FilterChip(
-                                                selected = selectedSupplier?.id == s.id,
+                                                selected = isSelected,
                                                 onClick = {
                                                     FeedbackEngine.tick()
-                                                    selectedSupplier = s
+                                                    if (isSelected) {
+                                                        selectedSupplier = null
+                                                    } else {
+                                                        selectedSupplier = s
+                                                        if (s.placeOfSupply.isNotBlank()) {
+                                                            placeOfSupplyText = s.placeOfSupply
+                                                        }
+                                                    }
                                                 },
                                                 label = { Text(s.name) }
                                             )
                                         }
                                     }
+                                    if (selectedSupplier == null) {
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Text(
+                                            "No supplier selected — Udhar bills auto-link to General Supplier Khata.",
+                                            color = OnSurfaceVariant,
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
                                 }
 
                                 Spacer(modifier = Modifier.height(10.dp))
 
-                                OutlinedTextField(
-                                    value = invoiceNumber,
-                                    onValueChange = { invoiceNumber = it },
-                                    label = { Text("Supplier Invoice No.") },
-                                    placeholder = { Text("e.g. SUP-9982") },
-                                    singleLine = true,
-                                    colors = pharmacyTextFieldColors(),
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(12.dp)
-                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = invoiceNumber,
+                                        onValueChange = { invoiceNumber = it },
+                                        label = { Text("Supplier Invoice No.") },
+                                        placeholder = { Text("e.g. SUP-9982") },
+                                        singleLine = true,
+                                        colors = pharmacyTextFieldColors(),
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                    OutlinedTextField(
+                                        value = placeOfSupplyText,
+                                        onValueChange = { placeOfSupplyText = it },
+                                        label = { Text("Place of Supply") },
+                                        placeholder = { Text("Maharashtra (27)") },
+                                        singleLine = true,
+                                        colors = pharmacyTextFieldColors(),
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -425,12 +549,21 @@ fun PurchaseScreen(
                                             shape = RoundedCornerShape(12.dp)
                                         )
                                         OutlinedTextField(
-                                            value = expiryMonthsAhead,
-                                            onValueChange = { expiryMonthsAhead = it },
-                                            label = { Text("Expiry (Months)") },
-                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                            value = mfgDateText,
+                                            onValueChange = { mfgDateText = it },
+                                            label = { Text("MFG (MM/yyyy)") },
+                                            placeholder = { Text("07/2024") },
                                             singleLine = true,
                                             modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(12.dp)
+                                        )
+                                        OutlinedTextField(
+                                            value = expiryMonthsAhead,
+                                            onValueChange = { expiryMonthsAhead = it },
+                                            label = { Text("Exp (Mo)") },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                            singleLine = true,
+                                            modifier = Modifier.weight(0.8f),
                                             shape = RoundedCornerShape(12.dp)
                                         )
                                     }
@@ -447,7 +580,7 @@ fun PurchaseScreen(
                                             label = { Text("Qty") },
                                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                             singleLine = true,
-                                            modifier = Modifier.weight(1f),
+                                            modifier = Modifier.weight(0.8f),
                                             shape = RoundedCornerShape(12.dp)
                                         )
                                         OutlinedTextField(
@@ -466,6 +599,15 @@ fun PurchaseScreen(
                                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                             singleLine = true,
                                             modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(12.dp)
+                                        )
+                                        OutlinedTextField(
+                                            value = itemDiscountText,
+                                            onValueChange = { itemDiscountText = it },
+                                            label = { Text("Disc %") },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                            singleLine = true,
+                                            modifier = Modifier.weight(0.8f),
                                             shape = RoundedCornerShape(12.dp)
                                         )
                                     }
@@ -514,18 +656,22 @@ fun PurchaseScreen(
                                             val q = quantityText.toIntOrNull() ?: 1
                                             val cost = purchasePriceText.toDoubleOrNull() ?: 0.0
                                             val mrp = sellingPriceText.toDoubleOrNull() ?: cost * 1.2
+                                            val discPct = (itemDiscountText.toDoubleOrNull() ?: 0.0).coerceIn(0.0, 100.0)
                                             val months = expiryMonthsAhead.toIntOrNull() ?: 12
                                             val expDate = System.currentTimeMillis() + (months.toLong() * 30 * 24 * 60 * 60 * 1000)
+                                            val mfgMs = InvoiceDocumentManager.parseMonthYearToMillis(mfgDateText)
 
                                             if (batchNumber.isNotBlank() && q > 0 && cost > 0) {
                                                 cart.add(
                                                     PurchaseCartItem(
                                                         product = selectedProduct!!,
                                                         batchNumber = batchNumber.trim(),
+                                                        mfgDate = mfgMs,
                                                         expiryDate = expDate,
                                                         quantity = q,
                                                         purchasePrice = cost,
                                                         sellingPrice = mrp,
+                                                        discountPercent = discPct,
                                                         hsnCode = GstTaxEngine.sanitizeHsn(itemHsnCode).ifBlank { "3004" },
                                                         gstRate = itemGstRate
                                                     )
@@ -534,6 +680,8 @@ fun PurchaseScreen(
                                                 selectedProduct = null
                                                 medicineSearch = ""
                                                 batchNumber = ""
+                                                mfgDateText = ""
+                                                itemDiscountText = "0"
                                             } else {
                                                 FeedbackEngine.error()
                                             }
@@ -604,8 +752,9 @@ fun PurchaseScreen(
                                         ) {
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(item.product.name, style = MaterialTheme.typography.titleSmall, color = OnBackground)
+                                                val discSuffix = if (item.discountPercent > 0.0) " · Disc ${"%.1f".format(item.discountPercent)}%" else ""
                                                 Text(
-                                                    "Batch ${item.batchNumber} • ${item.quantity} units @ ₹${item.purchasePrice}",
+                                                    "Batch ${item.batchNumber} • ${item.quantity} units @ ₹${item.purchasePrice}$discSuffix",
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = OnSurfaceVariant
                                                 )
@@ -713,46 +862,97 @@ fun PurchaseScreen(
                                 }
 
                                 Spacer(modifier = Modifier.height(12.dp))
-
+                                Text("Settlement & Udhar (Credit)", style = MaterialTheme.typography.labelMedium, color = OnSurfaceVariant)
+                                Spacer(modifier = Modifier.height(6.dp))
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .horizontalScroll(rememberScrollState()),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    listOf("Bank Transfer", "Cash", "UPI", "Cheque").forEach { mode ->
-                                        FilterChip(
-                                            selected = paymentMethod == mode,
-                                            onClick = {
-                                                FeedbackEngine.tick()
-                                                paymentMethod = mode
-                                            },
-                                            label = { Text(mode) }
-                                        )
+                                    FilterChip(
+                                        selected = purchasePayMode == PurchasePaymentMode.PAID,
+                                        onClick = {
+                                            FeedbackEngine.tick()
+                                            purchasePayMode = PurchasePaymentMode.PAID
+                                        },
+                                        label = { Text("Paid Full") },
+                                        modifier = Modifier.testTag("purchase_mode_paid")
+                                    )
+                                    FilterChip(
+                                        selected = purchasePayMode == PurchasePaymentMode.PARTIAL,
+                                        onClick = {
+                                            FeedbackEngine.tick()
+                                            purchasePayMode = PurchasePaymentMode.PARTIAL
+                                            if (amountPaidText.isBlank()) amountPaidText = "0"
+                                        },
+                                        label = { Text("Partial Pay") },
+                                        modifier = Modifier.testTag("purchase_mode_partial")
+                                    )
+                                    FilterChip(
+                                        selected = purchasePayMode == PurchasePaymentMode.UDHAR,
+                                        onClick = {
+                                            FeedbackEngine.tick()
+                                            purchasePayMode = PurchasePaymentMode.UDHAR
+                                        },
+                                        label = { Text("Full Udhar (Credit)") },
+                                        modifier = Modifier.testTag("purchase_mode_udhar")
+                                    )
+                                }
+
+                                if (purchasePayMode != PurchasePaymentMode.UDHAR) {
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        listOf("Bank Transfer", "Cash", "UPI", "Cheque").forEach { mode ->
+                                            FilterChip(
+                                                selected = paymentMethod == mode,
+                                                onClick = {
+                                                    FeedbackEngine.tick()
+                                                    paymentMethod = mode
+                                                },
+                                                label = { Text(mode) }
+                                            )
+                                        }
                                     }
                                 }
 
-                                Spacer(modifier = Modifier.height(10.dp))
-
-                                OutlinedTextField(
-                                    value = amountPaidText,
-                                    onValueChange = { amountPaidText = it },
-                                    label = { Text("Amount Paid (₹)") },
-                                    placeholder = { Text("Leave blank for full ₹${"%,.2f".format(totalPurchaseAmount)}") },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                    singleLine = true,
-                                    colors = pharmacyTextFieldColors(),
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(12.dp)
-                                )
+                                if (purchasePayMode == PurchasePaymentMode.PARTIAL) {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    OutlinedTextField(
+                                        value = amountPaidText,
+                                        onValueChange = { amountPaidText = it },
+                                        label = { Text("Amount Paid Now (₹)") },
+                                        placeholder = { Text("0.00") },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        singleLine = true,
+                                        colors = pharmacyTextFieldColors(),
+                                        modifier = Modifier.fillMaxWidth().testTag("purchase_partial_amount_input"),
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                }
 
                                 if (effectiveAmountPaid < totalPurchaseAmount) {
                                     Spacer(modifier = Modifier.height(8.dp))
-                                    Text(
-                                        "Balance payable to supplier: ₹${"%,.2f".format(totalPurchaseAmount - effectiveAmountPaid)}",
-                                        color = Warning,
-                                        style = MaterialTheme.typography.labelMedium
-                                    )
+                                    PharmacyWellCard(
+                                        containerColor = WarningBg,
+                                        borderColor = Warning.copy(alpha = 0.35f)
+                                    ) {
+                                        Text(
+                                            text = if (purchasePayMode == PurchasePaymentMode.UDHAR) {
+                                                "Full Udhar added to Supplier Payable: ₹${"%,.2f".format(totalPurchaseAmount)}"
+                                            } else {
+                                                "Udhar (Payable to Supplier): ₹${"%,.2f".format(totalPurchaseAmount - effectiveAmountPaid)}"
+                                            },
+                                            color = Warning,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -787,7 +987,11 @@ fun PurchaseScreen(
                             val dateStr = sdf.format(Date(pur.purchaseDate))
                             val isPaid = pur.paymentStatus == "PAID"
                             PharmacyCard(
-                                borderColor = if (isPaid) Outline else Warning.copy(alpha = 0.45f)
+                                borderColor = if (isPaid) Outline else Warning.copy(alpha = 0.45f),
+                                onClick = {
+                                    FeedbackEngine.tap()
+                                    onOpenPurchaseInvoice(pur)
+                                }
                             ) {
                                 Column(modifier = Modifier.padding(16.dp)) {
                                     Row(
@@ -797,13 +1001,18 @@ fun PurchaseScreen(
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(pur.invoiceNumber, style = MaterialTheme.typography.titleMedium, color = OnBackground)
-                                            Text("${pur.supplierName} • $dateStr", style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
+                                            Text("${pur.supplierName} • $dateStr • ${pur.paymentMethod}", style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
                                         }
-                                        PharmacyBadgePill(
-                                            text = pur.paymentStatus,
-                                            containerColor = if (isPaid) SuccessBg else WarningBg,
-                                            contentColor = if (isPaid) Success else Warning
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            PharmacyBadgePill(
+                                                text = if (isPaid) "PAID" else "UDHAR",
+                                                containerColor = if (isPaid) SuccessBg else WarningBg,
+                                                contentColor = if (isPaid) Success else Warning
+                                            )
+                                        }
                                     }
 
                                     if (pur.taxType != GstTaxType.NO_GST.code && pur.totalTax > 0.0) {
@@ -826,12 +1035,56 @@ fun PurchaseScreen(
 
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text("Total ₹${"%,.2f".format(pur.totalAmount)}", style = MaterialTheme.typography.titleSmall, color = OnBackground)
-                                        Text("Paid ₹${"%,.2f".format(pur.amountPaid)}", style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
-                                        if (pur.outstanding > 0) {
-                                            Text("Due ₹${"%,.2f".format(pur.outstanding)}", style = MaterialTheme.typography.titleSmall, color = Error)
+                                        Column {
+                                            Text("Total ₹${"%,.2f".format(pur.totalAmount)}", style = MaterialTheme.typography.titleSmall, color = OnBackground)
+                                            Text("Paid ₹${"%,.2f".format(pur.amountPaid)}", style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
+                                            if (pur.outstanding > 0) {
+                                                Text("Udhar ₹${"%,.2f".format(pur.outstanding)}", style = MaterialTheme.typography.titleSmall, color = Error)
+                                            }
+                                        }
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            if (pur.outstanding > 0.01) {
+                                                FilledTonalButton(
+                                                    onClick = {
+                                                        FeedbackEngine.tap()
+                                                        onPayPurchase(pur)
+                                                    },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                                        containerColor = WarningBg,
+                                                        contentColor = Warning
+                                                    ),
+                                                    modifier = Modifier
+                                                        .defaultMinSize(minHeight = 48.dp)
+                                                        .testTag("purchase_history_pay_btn_${pur.id}")
+                                                ) {
+                                                    Icon(Icons.Filled.Payments, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text("Pay Udhar", style = MaterialTheme.typography.labelMedium)
+                                                }
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    FeedbackEngine.tap()
+                                                    onOpenPurchaseInvoice(pur)
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                                modifier = Modifier
+                                                    .defaultMinSize(minHeight = 48.dp)
+                                                    .testTag("purchase_history_invoice_btn_${pur.id}")
+                                            ) {
+                                                Icon(Icons.Outlined.Description, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("Invoice", style = MaterialTheme.typography.labelMedium)
+                                            }
                                         }
                                     }
                                 }
@@ -845,10 +1098,13 @@ fun PurchaseScreen(
 
     if (showAddSupplierDialog) {
         var sName by remember { mutableStateOf("") }
+        var sContact by remember { mutableStateOf("") }
         var sPhone by remember { mutableStateOf("") }
         var sEmail by remember { mutableStateOf("") }
         var sAddress by remember { mutableStateOf("") }
         var sGstin by remember { mutableStateOf("") }
+        var sDlNo by remember { mutableStateOf("") }
+        var sPlace by remember { mutableStateOf("") }
 
         MinimalBottomSheet(
             title = "Add Supplier",
@@ -859,7 +1115,10 @@ fun PurchaseScreen(
                     primaryEnabled = sName.isNotBlank(),
                     onPrimary = {
                         if (sName.isNotBlank()) {
-                            onAddSupplier(sName.trim(), sPhone.trim(), sEmail.trim(), sAddress.trim(), sGstin.trim()) {
+                            onAddSupplier(
+                                sName.trim(), sPhone.trim(), sEmail.trim(), sAddress.trim(),
+                                sGstin.trim(), sContact.trim(), sDlNo.trim(), sPlace.trim()
+                            ) {
                                 FeedbackEngine.itemAdded()
                                 showAddSupplierDialog = false
                             }
@@ -871,11 +1130,21 @@ fun PurchaseScreen(
                 )
             }
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 OutlinedTextField(value = sName, onValueChange = { sName = it }, label = { Text("Supplier Name *") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = sPhone, onValueChange = { sPhone = it }, label = { Text("Phone Number") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = sContact, onValueChange = { sContact = it }, label = { Text("Contact Person") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = sPhone, onValueChange = { sPhone = it }, label = { Text("Phone Number") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(1f))
+                }
                 OutlinedTextField(value = sAddress, onValueChange = { sAddress = it }, label = { Text("City / Address") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = sGstin, onValueChange = { sGstin = it }, label = { Text("GSTIN") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = sGstin, onValueChange = { sGstin = it }, label = { Text("GSTIN") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = sDlNo, onValueChange = { sDlNo = it }, label = { Text("Drug Licence No.") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(1f))
+                }
+                OutlinedTextField(value = sPlace, onValueChange = { sPlace = it }, label = { Text("Place of Supply") }, placeholder = { Text("Maharashtra (27)") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth())
             }
         }
     }
@@ -883,23 +1152,31 @@ fun PurchaseScreen(
     if (completedPurchaseId != null) {
         val finishPurchase: () -> Unit = {
             completedPurchaseId = null
+            completedPurchaseSnapshot = null
             onClearMutationState()
             cart.clear()
             selectedTab = 1
         }
         MinimalDialog(
             title = "Purchase Saved",
-            subtitle = "Stock quantities, new batches, and supplier balance have been updated.",
+            subtitle = "Stock quantities, batches, and supplier Udhar balance updated.",
             icon = Icons.Filled.CheckCircle,
             iconTint = Success,
             iconBackground = SuccessBg,
             onDismiss = finishPurchase,
             actions = {
                 MinimalActionRow(
-                    primaryLabel = "View History",
-                    onPrimary = finishPurchase,
-                    secondaryLabel = null,
-                    onSecondary = null
+                    primaryLabel = "View Invoice",
+                    onPrimary = {
+                        val target = purchases.find { it.id == completedPurchaseId } ?: completedPurchaseSnapshot
+                        finishPurchase()
+                        if (target != null) {
+                            onOpenPurchaseInvoice(target)
+                        }
+                    },
+                    secondaryLabel = "History",
+                    onSecondary = finishPurchase,
+                    primaryTestTag = "purchase_completed_invoice_btn"
                 )
             }
         )

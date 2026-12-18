@@ -142,6 +142,15 @@ service cloud.firestore {
              (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
              (!('address' in data) || (data.address is string && data.address.size() <= 300)) &&
              (!('gstin' in data) || (data.gstin is string && data.gstin.size() <= 40)) &&
+             (!('drugLicenseNumber' in data) || (data.drugLicenseNumber is string && data.drugLicenseNumber.size() <= 80)) &&
+             (!('tagline' in data) || (data.tagline is string && data.tagline.size() <= 160)) &&
+             (!('placeOfSupply' in data) || (data.placeOfSupply is string && data.placeOfSupply.size() <= 80)) &&
+             (!('bankName' in data) || (data.bankName is string && data.bankName.size() <= 120)) &&
+             (!('bankBranch' in data) || (data.bankBranch is string && data.bankBranch.size() <= 120)) &&
+             (!('bankAccountNumber' in data) || (data.bankAccountNumber is string && data.bankAccountNumber.size() <= 60)) &&
+             (!('bankIfsc' in data) || (data.bankIfsc is string && data.bankIfsc.size() <= 40)) &&
+             (!('upiId' in data) || (data.upiId is string && data.upiId.size() <= 120)) &&
+             (!('invoiceTerms' in data) || (data.invoiceTerms is string && data.invoiceTerms.size() <= 800)) &&
              data.invoicePrefix is string && data.invoicePrefix.size() >= 1 && data.invoicePrefix.size() <= 20 &&
              data.taxRate is number && data.taxRate >= 0 && data.taxRate <= 100 &&
              data.lowStockThreshold is int && data.lowStockThreshold >= 0 && data.lowStockThreshold <= 100000 &&
@@ -172,6 +181,7 @@ service cloud.firestore {
       return data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
              isValidId(data.productId) &&
              data.batchNumber is string && data.batchNumber.size() >= 1 && data.batchNumber.size() <= 80 &&
+             (!('mfgDate' in data) || (data.mfgDate is int && data.mfgDate >= 0)) &&
              data.expiryDate is int && data.expiryDate >= 0 &&
              data.purchasePrice is number && data.purchasePrice >= 0 &&
              data.sellingPrice is number && data.sellingPrice >= 0 &&
@@ -183,9 +193,13 @@ service cloud.firestore {
     function isValidCustomer(data) {
       return data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
              data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             (!('contactPerson' in data) || (data.contactPerson is string && data.contactPerson.size() <= 120)) &&
              (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
              (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
              (!('address' in data) || (data.address is string && data.address.size() <= 300)) &&
+             (!('gstin' in data) || (data.gstin is string && data.gstin.size() <= 40)) &&
+             (!('drugLicenseNumber' in data) || (data.drugLicenseNumber is string && data.drugLicenseNumber.size() <= 80)) &&
+             (!('placeOfSupply' in data) || (data.placeOfSupply is string && data.placeOfSupply.size() <= 80)) &&
              data.balance is number && data.balance >= 0 &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
@@ -194,10 +208,13 @@ service cloud.firestore {
     function isValidSupplier(data) {
       return data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
              data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
+             (!('contactPerson' in data) || (data.contactPerson is string && data.contactPerson.size() <= 120)) &&
              (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
              (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
              (!('address' in data) || (data.address is string && data.address.size() <= 300)) &&
              (!('gstin' in data) || (data.gstin is string && data.gstin.size() <= 40)) &&
+             (!('drugLicenseNumber' in data) || (data.drugLicenseNumber is string && data.drugLicenseNumber.size() <= 80)) &&
+             (!('placeOfSupply' in data) || (data.placeOfSupply is string && data.placeOfSupply.size() <= 80)) &&
              data.balance is number && data.balance >= 0 &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
@@ -208,9 +225,16 @@ service cloud.firestore {
              data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 60 &&
              (!('customerId' in data) || (data.customerId is string && data.customerId.size() <= 128)) &&
              data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 140 &&
+             (!('customerContactPerson' in data) || (data.customerContactPerson is string && data.customerContactPerson.size() <= 120)) &&
+             (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 40)) &&
+             (!('customerAddress' in data) || (data.customerAddress is string && data.customerAddress.size() <= 300)) &&
+             (!('customerGstin' in data) || (data.customerGstin is string && data.customerGstin.size() <= 40)) &&
+             (!('customerDlNo' in data) || (data.customerDlNo is string && data.customerDlNo.size() <= 80)) &&
+             (!('placeOfSupply' in data) || (data.placeOfSupply is string && data.placeOfSupply.size() <= 80)) &&
              (!('items' in data) || (data.items is list && data.items.size() <= 100 && (data.items.size() == 0 || data.items[0] is map))) &&
              (!('taxType' in data) || (data.taxType in ['INTRA_STATE', 'INTER_STATE', 'NO_GST'])) &&
              (!('taxableAmount' in data) || (data.taxableAmount is number && data.taxableAmount >= 0)) &&
+             (!('totalDiscount' in data) || (data.totalDiscount is number && data.totalDiscount >= 0)) &&
              (!('cgstAmount' in data) || (data.cgstAmount is number && data.cgstAmount >= 0)) &&
              (!('sgstAmount' in data) || (data.sgstAmount is number && data.sgstAmount >= 0)) &&
              (!('igstAmount' in data) || (data.igstAmount is number && data.igstAmount >= 0)) &&
@@ -229,10 +253,17 @@ service cloud.firestore {
              data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 80 &&
              (!('supplierId' in data) || (data.supplierId is string && data.supplierId.size() <= 128)) &&
              data.supplierName is string && data.supplierName.size() >= 1 && data.supplierName.size() <= 140 &&
+             (!('supplierContactPerson' in data) || (data.supplierContactPerson is string && data.supplierContactPerson.size() <= 120)) &&
+             (!('supplierPhone' in data) || (data.supplierPhone is string && data.supplierPhone.size() <= 40)) &&
+             (!('supplierAddress' in data) || (data.supplierAddress is string && data.supplierAddress.size() <= 300)) &&
+             (!('supplierGstin' in data) || (data.supplierGstin is string && data.supplierGstin.size() <= 40)) &&
+             (!('supplierDlNo' in data) || (data.supplierDlNo is string && data.supplierDlNo.size() <= 80)) &&
+             (!('placeOfSupply' in data) || (data.placeOfSupply is string && data.placeOfSupply.size() <= 80)) &&
              data.purchaseDate is int && data.purchaseDate >= 0 &&
              (!('items' in data) || (data.items is list && data.items.size() <= 100 && (data.items.size() == 0 || data.items[0] is map))) &&
              (!('taxType' in data) || (data.taxType in ['INTRA_STATE', 'INTER_STATE', 'NO_GST'])) &&
              (!('taxableAmount' in data) || (data.taxableAmount is number && data.taxableAmount >= 0)) &&
+             (!('totalDiscount' in data) || (data.totalDiscount is number && data.totalDiscount >= 0)) &&
              (!('cgstAmount' in data) || (data.cgstAmount is number && data.cgstAmount >= 0)) &&
              (!('sgstAmount' in data) || (data.sgstAmount is number && data.sgstAmount >= 0)) &&
              (!('igstAmount' in data) || (data.igstAmount is number && data.igstAmount >= 0)) &&
@@ -251,6 +282,7 @@ service cloud.firestore {
       return data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
              isValidId(data.customerId) &&
              data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 140 &&
+             (!('saleId' in data) || (data.saleId is string && data.saleId.size() <= 128)) &&
              data.amount is number && data.amount > 0 &&
              data.paymentMethod is string && data.paymentMethod.size() >= 1 && data.paymentMethod.size() <= 40 &&
              (!('reference' in data) || (data.reference is string && data.reference.size() <= 120)) &&
@@ -611,7 +643,12 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(tenantId) && isValidId(settingId) &&
                          incoming().ownerUid == request.auth.uid &&
                          incoming().keys().hasAll(['ownerUid', 'storeName', 'invoicePrefix', 'taxRate', 'lowStockThreshold', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['ownerUid', 'storeName', 'legalName', 'phone', 'email', 'address', 'gstin', 'invoicePrefix', 'taxRate', 'lowStockThreshold', 'gstEnabled', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly([
+                           'ownerUid', 'storeName', 'legalName', 'phone', 'email', 'address', 'gstin',
+                           'drugLicenseNumber', 'tagline', 'placeOfSupply', 'bankName', 'bankBranch',
+                           'bankAccountNumber', 'bankIfsc', 'upiId', 'invoiceTerms',
+                           'invoicePrefix', 'taxRate', 'lowStockThreshold', 'gstEnabled', 'createdAt', 'updatedAt'
+                         ]) &&
                          isValidStoreSettings(incoming()) &&
                          tenantBelongsToActiveCaller(tenantId);
         allow update: if isSignedIn() && isValidId(tenantId) && isValidId(settingId) &&
@@ -620,7 +657,12 @@ service cloud.firestore {
                          incoming().createdAt == existing().createdAt &&
                          isValidStoreSettings(incoming()) &&
                          tenantBelongsToActiveCaller(tenantId) &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['storeName', 'legalName', 'phone', 'email', 'address', 'gstin', 'invoicePrefix', 'taxRate', 'lowStockThreshold', 'gstEnabled', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'storeName', 'legalName', 'phone', 'email', 'address', 'gstin',
+                           'drugLicenseNumber', 'tagline', 'placeOfSupply', 'bankName', 'bankBranch',
+                           'bankAccountNumber', 'bankIfsc', 'upiId', 'invoiceTerms',
+                           'invoicePrefix', 'taxRate', 'lowStockThreshold', 'gstEnabled', 'updatedAt'
+                         ]);
         allow delete: if isSignedIn() && isValidId(tenantId) && isValidId(settingId) && existing().ownerUid == request.auth.uid && tenantBelongsToActiveCaller(tenantId);
       }
 
@@ -652,7 +694,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(tenantId) && isValidId(batchId) &&
                          incoming().ownerUid == request.auth.uid &&
                          incoming().keys().hasAll(['ownerUid', 'productId', 'batchNumber', 'expiryDate', 'purchasePrice', 'sellingPrice', 'quantity', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['ownerUid', 'productId', 'batchNumber', 'expiryDate', 'purchasePrice', 'sellingPrice', 'quantity', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['ownerUid', 'productId', 'batchNumber', 'mfgDate', 'expiryDate', 'purchasePrice', 'sellingPrice', 'quantity', 'createdAt', 'updatedAt']) &&
                          isValidBatch(incoming()) &&
                          tenantBelongsToActiveCaller(tenantId);
         allow update: if isSignedIn() && isValidId(tenantId) && isValidId(batchId) &&
@@ -661,7 +703,7 @@ service cloud.firestore {
                          incoming().createdAt == existing().createdAt &&
                          isValidBatch(incoming()) &&
                          tenantBelongsToActiveCaller(tenantId) &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'purchasePrice', 'sellingPrice', 'expiryDate', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'purchasePrice', 'sellingPrice', 'mfgDate', 'expiryDate', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(tenantId) && isValidId(batchId) && existing().ownerUid == request.auth.uid && tenantBelongsToActiveCaller(tenantId);
       }
 
@@ -671,7 +713,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(tenantId) && isValidId(customerId) &&
                          incoming().ownerUid == request.auth.uid &&
                          incoming().keys().hasAll(['ownerUid', 'name', 'balance', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['ownerUid', 'name', 'phone', 'email', 'address', 'balance', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['ownerUid', 'name', 'contactPerson', 'phone', 'email', 'address', 'gstin', 'drugLicenseNumber', 'placeOfSupply', 'balance', 'createdAt', 'updatedAt']) &&
                          isValidCustomer(incoming()) &&
                          tenantBelongsToActiveCaller(tenantId);
         allow update: if isSignedIn() && isValidId(tenantId) && isValidId(customerId) &&
@@ -682,7 +724,7 @@ service cloud.firestore {
                          tenantBelongsToActiveCaller(tenantId) &&
                          (
                            incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'updatedAt']) ||
-                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'email', 'address', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'contactPerson', 'phone', 'email', 'address', 'gstin', 'drugLicenseNumber', 'placeOfSupply', 'updatedAt'])
                          );
         allow delete: if isSignedIn() && isValidId(tenantId) && isValidId(customerId) && existing().ownerUid == request.auth.uid && tenantBelongsToActiveCaller(tenantId);
       }
@@ -693,7 +735,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(tenantId) && isValidId(supplierId) &&
                          incoming().ownerUid == request.auth.uid &&
                          incoming().keys().hasAll(['ownerUid', 'name', 'balance', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['ownerUid', 'name', 'phone', 'email', 'address', 'gstin', 'balance', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['ownerUid', 'name', 'contactPerson', 'phone', 'email', 'address', 'gstin', 'drugLicenseNumber', 'placeOfSupply', 'balance', 'createdAt', 'updatedAt']) &&
                          isValidSupplier(incoming()) &&
                          tenantBelongsToActiveCaller(tenantId);
         allow update: if isSignedIn() && isValidId(tenantId) && isValidId(supplierId) &&
@@ -704,7 +746,7 @@ service cloud.firestore {
                          tenantBelongsToActiveCaller(tenantId) &&
                          (
                            incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'updatedAt']) ||
-                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'email', 'address', 'gstin', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'contactPerson', 'phone', 'email', 'address', 'gstin', 'drugLicenseNumber', 'placeOfSupply', 'updatedAt'])
                          );
         allow delete: if isSignedIn() && isValidId(tenantId) && isValidId(supplierId) && existing().ownerUid == request.auth.uid && tenantBelongsToActiveCaller(tenantId);
       }
@@ -715,14 +757,36 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(tenantId) && isValidId(saleId) &&
                          incoming().ownerUid == request.auth.uid &&
                          incoming().keys().hasAll(['ownerUid', 'invoiceNumber', 'customerName', 'totalAmount', 'amountPaid', 'paymentMethod', 'status', 'timestamp']) &&
-                         incoming().keys().hasOnly(['ownerUid', 'invoiceNumber', 'customerId', 'customerName', 'items', 'taxType', 'taxableAmount', 'cgstAmount', 'sgstAmount', 'igstAmount', 'totalTax', 'totalAmount', 'amountPaid', 'paymentMethod', 'status', 'createdBy', 'timestamp', 'updatedAt']) &&
+                         incoming().keys().hasOnly([
+                           'ownerUid', 'invoiceNumber', 'customerId', 'customerName',
+                           'customerContactPerson', 'customerPhone', 'customerAddress', 'customerGstin', 'customerDlNo', 'placeOfSupply',
+                           'items', 'taxType', 'taxableAmount', 'totalDiscount', 'cgstAmount', 'sgstAmount', 'igstAmount', 'totalTax', 'totalAmount', 'amountPaid', 'paymentMethod', 'status', 'createdBy', 'timestamp', 'updatedAt'
+                         ]) &&
                          isValidSale(incoming()) &&
                          tenantBelongsToActiveCaller(tenantId);
         allow update: if isSignedIn() && isValidId(tenantId) && isValidId(saleId) &&
                          incoming().ownerUid == existing().ownerUid &&
                          incoming().timestamp == existing().timestamp &&
                          isValidSale(incoming()) &&
-                         (isAdmin() || (existing().ownerUid == request.auth.uid && tenantBelongsToActiveCaller(tenantId) && existing().status != 'CANCELLED' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])));
+                         (isAdmin() || (
+                           existing().ownerUid == request.auth.uid &&
+                           tenantBelongsToActiveCaller(tenantId) &&
+                           existing().status != 'CANCELLED' &&
+                           (
+                             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+                             (
+                               existing().status == 'COMPLETED' &&
+                               incoming().amountPaid > existing().amountPaid &&
+                               incoming().amountPaid <= existing().totalAmount &&
+                               (
+                                 incoming().diff(existing()).affectedKeys().hasOnly(['amountPaid', 'updatedAt']) ||
+                                 ((!('customerId' in existing()) || existing().customerId == '') &&
+                                  incoming().diff(existing()).affectedKeys().hasOnly(['customerId', 'amountPaid', 'updatedAt']) &&
+                                  isValidId(incoming().customerId))
+                               )
+                             )
+                           )
+                         ));
         allow delete: if (isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid && tenantBelongsToActiveCaller(tenantId))) && isValidId(tenantId) && isValidId(saleId);
       }
 
@@ -732,14 +796,28 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(tenantId) && isValidId(purchaseId) &&
                          incoming().ownerUid == request.auth.uid &&
                          incoming().keys().hasAll(['ownerUid', 'invoiceNumber', 'supplierName', 'purchaseDate', 'totalAmount', 'amountPaid', 'outstanding', 'paymentStatus', 'paymentMethod', 'timestamp']) &&
-                         incoming().keys().hasOnly(['ownerUid', 'invoiceNumber', 'supplierId', 'supplierName', 'purchaseDate', 'items', 'taxType', 'taxableAmount', 'cgstAmount', 'sgstAmount', 'igstAmount', 'totalTax', 'totalAmount', 'amountPaid', 'outstanding', 'paymentStatus', 'paymentMethod', 'createdBy', 'timestamp', 'updatedAt']) &&
+                         incoming().keys().hasOnly([
+                           'ownerUid', 'invoiceNumber', 'supplierId', 'supplierName',
+                           'supplierContactPerson', 'supplierPhone', 'supplierAddress', 'supplierGstin', 'supplierDlNo', 'placeOfSupply',
+                           'purchaseDate', 'items', 'taxType', 'taxableAmount', 'totalDiscount', 'cgstAmount', 'sgstAmount', 'igstAmount', 'totalTax', 'totalAmount', 'amountPaid', 'outstanding', 'paymentStatus', 'paymentMethod', 'createdBy', 'timestamp', 'updatedAt'
+                         ]) &&
                          isValidPurchase(incoming()) &&
                          tenantBelongsToActiveCaller(tenantId);
         allow update: if isSignedIn() && isValidId(tenantId) && isValidId(purchaseId) &&
                          incoming().ownerUid == existing().ownerUid &&
                          incoming().timestamp == existing().timestamp &&
                          isValidPurchase(incoming()) &&
-                         (isAdmin() || (existing().ownerUid == request.auth.uid && tenantBelongsToActiveCaller(tenantId) && existing().paymentStatus != 'PAID' && incoming().diff(existing()).affectedKeys().hasOnly(['amountPaid', 'outstanding', 'paymentStatus', 'updatedAt'])));
+                         (isAdmin() || (
+                           existing().ownerUid == request.auth.uid &&
+                           tenantBelongsToActiveCaller(tenantId) &&
+                           existing().paymentStatus != 'PAID' &&
+                           (
+                             incoming().diff(existing()).affectedKeys().hasOnly(['amountPaid', 'outstanding', 'paymentStatus', 'updatedAt']) ||
+                             ((!('supplierId' in existing()) || existing().supplierId == '') &&
+                              incoming().diff(existing()).affectedKeys().hasOnly(['supplierId', 'amountPaid', 'outstanding', 'paymentStatus', 'updatedAt']) &&
+                              isValidId(incoming().supplierId))
+                           )
+                         ));
         allow delete: if (isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid && tenantBelongsToActiveCaller(tenantId))) && isValidId(tenantId) && isValidId(purchaseId);
       }
 
@@ -749,7 +827,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(tenantId) && isValidId(paymentId) &&
                          incoming().ownerUid == request.auth.uid &&
                          incoming().keys().hasAll(['ownerUid', 'customerId', 'customerName', 'amount', 'paymentMethod', 'timestamp']) &&
-                         incoming().keys().hasOnly(['ownerUid', 'customerId', 'customerName', 'amount', 'paymentMethod', 'reference', 'createdBy', 'timestamp']) &&
+                         incoming().keys().hasOnly(['ownerUid', 'customerId', 'customerName', 'saleId', 'amount', 'paymentMethod', 'reference', 'createdBy', 'timestamp']) &&
                          isValidCustomerPayment(incoming()) &&
                          tenantBelongsToActiveCaller(tenantId);
         allow update: if false;

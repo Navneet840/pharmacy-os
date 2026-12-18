@@ -1274,4 +1274,284 @@ test("Zero-Trust Anti-Tampering: trial expiry inflation, cross-tenant membership
   await assertSucceeds(suspendedSupportBatch.commit());
 });
 
+test("Invoice compliance fields (DL No., Bank/UPI, Batch MFG, Party & Udhar Purchase)", async () => {
+  const { aliceDb, created } = await seedTenantForAlice();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, {
+    email: "bob@example.com",
+    email_verified: true,
+  }).firestore();
+
+  // 1. StoreSettings with Drug Licence No., Bank/UPI, Terms, Place of Supply
+  const settingsRef = aliceDb.collection("tenants").doc(TENANT_ID).collection("settings").doc("store");
+  await assertSucceeds(
+    settingsRef.set({
+      ownerUid: ALICE_UID,
+      storeName: "MediCare Wholesale Pharmacy",
+      legalName: "MediCare Healthcare Pvt Ltd",
+      phone: "9345678991",
+      email: "care@medicare.in",
+      address: "13 Health Street, Mumbai",
+      gstin: "26CORPP3939N1ZA",
+      drugLicenseNumber: "MH-MUM-20B/21B-10293",
+      tagline: "A single stop for all your Healthcare needs!",
+      placeOfSupply: "Maharashtra (27)",
+      bankName: "ICICI",
+      bankBranch: "Surat",
+      bankAccountNumber: "2715500356",
+      bankIfsc: "ICIC045F",
+      upiId: "ifox@icici",
+      invoiceTerms: "Goods once sold will not be taken back.",
+      invoicePrefix: "INV",
+      taxRate: 12.0,
+      lowStockThreshold: 10,
+      gstEnabled: true,
+      createdAt: created,
+      updatedAt: pastTime(500),
+    })
+  );
+
+  // Oversized DL No. fails validation
+  await assertFails(
+    settingsRef.update({
+      drugLicenseNumber: "DL-".repeat(40),
+      updatedAt: pastTime(300),
+    })
+  );
+
+  // Cross-user read/write on settings blocked
+  await assertFails(
+    bobDb.collection("tenants").doc(TENANT_ID).collection("settings").doc("store").get()
+  );
+
+  // 2. Supplier & Customer with Contact Person, DL No., GSTIN, Place of Supply
+  await assertSucceeds(
+    aliceDb.collection("tenants").doc(TENANT_ID).collection("suppliers").doc("sup-dl-01").set({
+      ownerUid: ALICE_UID,
+      name: "MediCare Distributors",
+      contactPerson: "Ramesh Mehta",
+      phone: "9876543210",
+      address: "Pune, Maharashtra",
+      gstin: "27ABCDE1234F1Z2",
+      drugLicenseNumber: "MH-PUN-20B-9981",
+      placeOfSupply: "Maharashtra (27)",
+      balance: 2469.6,
+      createdAt: created,
+      updatedAt: pastTime(400),
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("tenants").doc(TENANT_ID).collection("customers").doc("cust-dl-01").set({
+      ownerUid: ALICE_UID,
+      name: "HealthPro Pharmacy",
+      contactPerson: "Gaurav Sharma",
+      phone: "09345678811",
+      address: "456 Pharmacy Lane, Pune",
+      gstin: "27ABCDE1234F1Z2",
+      drugLicenseNumber: "MH-PUN-21-5521",
+      placeOfSupply: "Maharashtra (27)",
+      balance: 0.0,
+      createdAt: created,
+      updatedAt: pastTime(400),
+    })
+  );
+
+  // 3. Batch with MFG date & Full Udhar Purchase + Sale with party invoice metadata
+  await assertSucceeds(
+    aliceDb.collection("tenants").doc(TENANT_ID).collection("batches").doc("bat-mfg-01").set({
+      ownerUid: ALICE_UID,
+      productId: "prod-1",
+      batchNumber: "A1",
+      mfgDate: Date.now() - 86400000 * 30,
+      expiryDate: Date.now() + 86400000 * 365,
+      purchasePrice: 40.0,
+      sellingPrice: 50.0,
+      quantity: 10,
+      createdAt: created,
+      updatedAt: pastTime(300),
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("tenants").doc(TENANT_ID).collection("purchases").doc("pur-udhar-01").set({
+      ownerUid: ALICE_UID,
+      invoiceNumber: "SUP-0027",
+      supplierId: "sup-dl-01",
+      supplierName: "MediCare Distributors",
+      supplierContactPerson: "Ramesh Mehta",
+      supplierPhone: "9876543210",
+      supplierAddress: "Pune, Maharashtra",
+      supplierGstin: "27ABCDE1234F1Z2",
+      supplierDlNo: "MH-PUN-20B-9981",
+      placeOfSupply: "Maharashtra (27)",
+      purchaseDate: Date.now() - 5000,
+      items: [{ productName: "Paracetamol 500 mg", batchNumber: "A1", mrp: 50.0, discountPercent: 10.0, quantity: 10, purchasePrice: 40.0, subtotal: 400.0 }],
+      taxType: "INTER_STATE",
+      taxableAmount: 2205.0,
+      totalDiscount: 245.0,
+      cgstAmount: 0.0,
+      sgstAmount: 0.0,
+      igstAmount: 264.6,
+      totalTax: 264.6,
+      totalAmount: 2469.6,
+      amountPaid: 0.0,
+      outstanding: 2469.6,
+      paymentStatus: "UNPAID",
+      paymentMethod: "Udhar (Credit)",
+      timestamp: pastTime(200),
+      updatedAt: pastTime(200),
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("tenants").doc(TENANT_ID).collection("sales").doc("sale-dl-01").set({
+      ownerUid: ALICE_UID,
+      invoiceNumber: "INV-0027",
+      customerId: "cust-dl-01",
+      customerName: "HealthPro Pharmacy",
+      customerContactPerson: "Gaurav Sharma",
+      customerPhone: "09345678811",
+      customerAddress: "456 Pharmacy Lane, Pune",
+      customerGstin: "27ABCDE1234F1Z2",
+      customerDlNo: "MH-PUN-21-5521",
+      placeOfSupply: "Maharashtra (27)",
+      items: [{ productName: "Paracetamol 500 mg", batchNumber: "A1", mrp: 50.0, discountPercent: 10.0, quantity: 10, price: 40.0, subtotal: 400.0 }],
+      taxType: "INTER_STATE",
+      taxableAmount: 360.0,
+      totalDiscount: 40.0,
+      cgstAmount: 0.0,
+      sgstAmount: 0.0,
+      igstAmount: 43.2,
+      totalTax: 43.2,
+      totalAmount: 403.2,
+      amountPaid: 403.2,
+      paymentMethod: "UPI",
+      status: "COMPLETED",
+      timestamp: pastTime(100),
+      updatedAt: pastTime(100),
+    })
+  );
+});
+
+test("Dues settlement & legacy Walk-in/General party linking rules", async () => {
+  const { aliceDb, created } = await seedTenantForAlice();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, {
+    email: "bob@example.com",
+    email_verified: true,
+  }).firestore();
+
+  const walkInSaleRef = aliceDb.collection("tenants").doc(TENANT_ID).collection("sales").doc("sale-walkin-due");
+  await assertSucceeds(
+    walkInSaleRef.set({
+      ownerUid: ALICE_UID,
+      invoiceNumber: "INV-DUES-01",
+      customerName: "Walk-in Customer",
+      items: [{ productName: "Paracetamol 500", quantity: 1, price: 500.0, subtotal: 500.0 }],
+      totalAmount: 500.0,
+      amountPaid: 0.0,
+      paymentMethod: "Dues",
+      status: "COMPLETED",
+      timestamp: created,
+      updatedAt: pastTime(500),
+    })
+  );
+
+  // Auto-create Walk-in Customer doc & collect partial ₹200 with saleId + link customerId
+  await assertSucceeds(
+    aliceDb.collection("tenants").doc(TENANT_ID).collection("customers").doc("cust-walkin-01").set({
+      ownerUid: ALICE_UID,
+      name: "Walk-in Customer",
+      balance: 300.0,
+      createdAt: created,
+      updatedAt: pastTime(450),
+    })
+  );
+  await assertSucceeds(
+    walkInSaleRef.update({
+      customerId: "cust-walkin-01",
+      amountPaid: 200.0,
+      updatedAt: pastTime(400),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("tenants").doc(TENANT_ID).collection("customer_payments").doc("cpay-01").set({
+      ownerUid: ALICE_UID,
+      customerId: "cust-walkin-01",
+      customerName: "Walk-in Customer",
+      saleId: "sale-walkin-due",
+      amount: 200.0,
+      paymentMethod: "Cash",
+      reference: "RCPT-001",
+      timestamp: pastTime(400),
+    })
+  );
+
+  // Complete remaining ₹300 settlement
+  await assertSucceeds(
+    walkInSaleRef.update({
+      amountPaid: 500.0,
+      updatedAt: pastTime(300),
+    })
+  );
+
+  // Overpaying past totalAmount MUST FAIL
+  await assertFails(
+    walkInSaleRef.update({
+      amountPaid: 550.0,
+      updatedAt: pastTime(200),
+    })
+  );
+
+  // Reducing amountPaid or tampering with totalAmount MUST FAIL
+  await assertFails(
+    walkInSaleRef.update({
+      amountPaid: 100.0,
+      updatedAt: pastTime(200),
+    })
+  );
+  await assertFails(
+    walkInSaleRef.update({
+      totalAmount: 1000.0,
+      updatedAt: pastTime(200),
+    })
+  );
+
+  // Bob (another tenant) CANNOT settle Alice's sale
+  await assertFails(
+    bobDb.collection("tenants").doc(TENANT_ID).collection("sales").doc("sale-walkin-due").update({
+      amountPaid: 500.0,
+      updatedAt: pastTime(200),
+    })
+  );
+
+  // Legacy unlinked General Supplier Udhar purchase can be linked & settled
+  const genPurRef = aliceDb.collection("tenants").doc(TENANT_ID).collection("purchases").doc("pur-gen-due");
+  await assertSucceeds(
+    genPurRef.set({
+      ownerUid: ALICE_UID,
+      invoiceNumber: "SUP-GEN-01",
+      supplierName: "General Supplier",
+      purchaseDate: Date.now() - 5000,
+      items: [{ productName: "Cough Syrup", quantity: 5, purchasePrice: 80.0, subtotal: 400.0 }],
+      totalAmount: 400.0,
+      amountPaid: 0.0,
+      outstanding: 400.0,
+      paymentStatus: "UNPAID",
+      paymentMethod: "Credit (Udhar)",
+      timestamp: created,
+      updatedAt: pastTime(400),
+    })
+  );
+  await assertSucceeds(
+    genPurRef.update({
+      supplierId: "sup-general-01",
+      amountPaid: 400.0,
+      outstanding: 0.0,
+      paymentStatus: "PAID",
+      updatedAt: pastTime(300),
+    })
+  );
+});
+
+
 

@@ -339,6 +339,7 @@ class PharmacyViewModel(
         paymentMethod: String,
         amountPaid: Double,
         taxType: String = GstTaxType.INTRA_STATE.code,
+        placeOfSupply: String = "",
         onSuccess: (String) -> Unit
     ) {
         val tenantId = activeTenantId?.takeIf { it.isNotBlank() } ?: return
@@ -353,7 +354,8 @@ class PharmacyViewModel(
                 items = items,
                 paymentMethod = paymentMethod,
                 amountPaid = amountPaid,
-                taxType = taxType
+                taxType = taxType,
+                placeOfSupply = placeOfSupply
             )
             result.onSuccess { data ->
                 val invoiceNumber = data["invoiceNumber"] as? String ?: "INV"
@@ -405,6 +407,7 @@ class PharmacyViewModel(
         amountPaid: Double,
         paymentMethod: String,
         taxType: String = GstTaxType.INTRA_STATE.code,
+        placeOfSupply: String = "",
         onSuccess: (String) -> Unit
     ) {
         val tenantId = activeTenantId?.takeIf { it.isNotBlank() } ?: return
@@ -421,7 +424,8 @@ class PharmacyViewModel(
                 items = items,
                 amountPaid = amountPaid,
                 paymentMethod = paymentMethod,
-                taxType = taxType
+                taxType = taxType,
+                placeOfSupply = placeOfSupply
             )
             result.onSuccess { data ->
                 val purchaseId = data["purchaseId"] as? String ?: ""
@@ -471,6 +475,7 @@ class PharmacyViewModel(
         amount: Double,
         paymentMethod: String,
         reference: String,
+        saleId: String? = null,
         onSuccess: () -> Unit
     ) {
         val tenantId = activeTenantId?.takeIf { it.isNotBlank() } ?: return
@@ -478,7 +483,15 @@ class PharmacyViewModel(
         _mutationState.value = MutationState(isLoading = true)
 
         viewModelScope.launch {
-            val result = repo.recordCustomerPayment(tenantId, customerId, customerName, amount, paymentMethod, reference)
+            val result = repo.recordCustomerPayment(
+                tenantId = tenantId,
+                customerId = customerId,
+                customerName = customerName,
+                amount = amount,
+                paymentMethod = paymentMethod,
+                reference = reference,
+                saleId = saleId
+            )
             result.onSuccess {
                 _mutationState.value = MutationState(isLoading = false, successMessage = "Payment recorded successfully!")
                 onSuccess()
@@ -766,6 +779,7 @@ class PharmacyViewModel(
         purchasePrice: Double,
         sellingPrice: Double,
         quantity: Int,
+        mfgDate: Long = 0L,
         onSuccess: () -> Unit
     ) {
         val tenantId = activeTenantId?.takeIf { it.isNotBlank() } ?: return
@@ -780,7 +794,8 @@ class PharmacyViewModel(
                 expiryDate = expiryDate,
                 purchasePrice = purchasePrice,
                 sellingPrice = sellingPrice,
-                quantity = quantity
+                quantity = quantity,
+                mfgDate = mfgDate
             )
             result.onSuccess {
                 _mutationState.value = MutationState(isLoading = false, successMessage = "Batch added successfully!")
@@ -819,13 +834,33 @@ class PharmacyViewModel(
         }
     }
 
-    fun submitAddCustomer(name: String, phone: String, email: String, address: String, onSuccess: () -> Unit) {
+    fun submitAddCustomer(
+        name: String,
+        phone: String,
+        email: String,
+        address: String,
+        contactPerson: String = "",
+        gstin: String = "",
+        drugLicenseNumber: String = "",
+        placeOfSupply: String = "",
+        onSuccess: () -> Unit
+    ) {
         val tenantId = activeTenantId?.takeIf { it.isNotBlank() } ?: return
         if (_mutationState.value.isLoading) return
         _mutationState.value = MutationState(isLoading = true)
 
         viewModelScope.launch {
-            val result = repo.addCustomer(tenantId, name, phone, email, address)
+            val result = repo.addCustomer(
+                tenantId = tenantId,
+                name = name,
+                phone = phone,
+                email = email,
+                address = address,
+                contactPerson = contactPerson,
+                gstin = gstin,
+                drugLicenseNumber = drugLicenseNumber,
+                placeOfSupply = placeOfSupply
+            )
             result.onSuccess {
                 _mutationState.value = MutationState(isLoading = false, successMessage = "Customer added successfully!")
                 onSuccess()
@@ -838,13 +873,74 @@ class PharmacyViewModel(
         }
     }
 
-    fun submitAddSupplier(name: String, phone: String, email: String, address: String, gstin: String, onSuccess: () -> Unit) {
+    fun submitUpdateCustomer(
+        customerId: String,
+        name: String,
+        phone: String,
+        email: String,
+        address: String,
+        contactPerson: String = "",
+        gstin: String = "",
+        drugLicenseNumber: String = "",
+        placeOfSupply: String = "",
+        onSuccess: () -> Unit
+    ) {
         val tenantId = activeTenantId?.takeIf { it.isNotBlank() } ?: return
         if (_mutationState.value.isLoading) return
         _mutationState.value = MutationState(isLoading = true)
 
         viewModelScope.launch {
-            val result = repo.addSupplier(tenantId, name, phone, email, address, gstin)
+            val result = repo.updateCustomer(
+                tenantId = tenantId,
+                customerId = customerId,
+                name = name,
+                phone = phone,
+                email = email,
+                address = address,
+                contactPerson = contactPerson,
+                gstin = gstin,
+                drugLicenseNumber = drugLicenseNumber,
+                placeOfSupply = placeOfSupply
+            )
+            result.onSuccess {
+                _mutationState.value = MutationState(isLoading = false, successMessage = "Customer updated successfully!")
+                onSuccess()
+            }.onFailure { e ->
+                _mutationState.value = MutationState(
+                    isLoading = false,
+                    errorMessage = friendlyError(e, "Failed to update customer")
+                )
+            }
+        }
+    }
+
+    fun submitAddSupplier(
+        name: String,
+        phone: String,
+        email: String,
+        address: String,
+        gstin: String,
+        contactPerson: String = "",
+        drugLicenseNumber: String = "",
+        placeOfSupply: String = "",
+        onSuccess: () -> Unit
+    ) {
+        val tenantId = activeTenantId?.takeIf { it.isNotBlank() } ?: return
+        if (_mutationState.value.isLoading) return
+        _mutationState.value = MutationState(isLoading = true)
+
+        viewModelScope.launch {
+            val result = repo.addSupplier(
+                tenantId = tenantId,
+                name = name,
+                phone = phone,
+                email = email,
+                address = address,
+                gstin = gstin,
+                contactPerson = contactPerson,
+                drugLicenseNumber = drugLicenseNumber,
+                placeOfSupply = placeOfSupply
+            )
             result.onSuccess {
                 _mutationState.value = MutationState(isLoading = false, successMessage = "Supplier added successfully!")
                 onSuccess()
@@ -852,6 +948,47 @@ class PharmacyViewModel(
                 _mutationState.value = MutationState(
                     isLoading = false,
                     errorMessage = friendlyError(e, "Failed to add supplier")
+                )
+            }
+        }
+    }
+
+    fun submitUpdateSupplier(
+        supplierId: String,
+        name: String,
+        phone: String,
+        email: String,
+        address: String,
+        gstin: String,
+        contactPerson: String = "",
+        drugLicenseNumber: String = "",
+        placeOfSupply: String = "",
+        onSuccess: () -> Unit
+    ) {
+        val tenantId = activeTenantId?.takeIf { it.isNotBlank() } ?: return
+        if (_mutationState.value.isLoading) return
+        _mutationState.value = MutationState(isLoading = true)
+
+        viewModelScope.launch {
+            val result = repo.updateSupplier(
+                tenantId = tenantId,
+                supplierId = supplierId,
+                name = name,
+                phone = phone,
+                email = email,
+                address = address,
+                gstin = gstin,
+                contactPerson = contactPerson,
+                drugLicenseNumber = drugLicenseNumber,
+                placeOfSupply = placeOfSupply
+            )
+            result.onSuccess {
+                _mutationState.value = MutationState(isLoading = false, successMessage = "Supplier updated successfully!")
+                onSuccess()
+            }.onFailure { e ->
+                _mutationState.value = MutationState(
+                    isLoading = false,
+                    errorMessage = friendlyError(e, "Failed to update supplier")
                 )
             }
         }

@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -63,7 +64,11 @@ fun ReportsScreen(
     exportArchive: List<ExportFileRecord> = emptyList(),
     isExporting: Boolean = false,
     onExport: (ExportScope, ExportStatusFilter, ExportFormatChoice, String?, String?, (Result<List<ExportFileRecord>>) -> Unit) -> Unit = { _, _, _, _, _, _ -> },
-    onDeleteExport: (ExportFileRecord) -> Unit = {}
+    onDeleteExport: (ExportFileRecord) -> Unit = {},
+    onOpenSaleInvoice: (Sale) -> Unit = {},
+    onOpenPurchaseInvoice: (Purchase) -> Unit = {},
+    onCollectSaleDue: (Sale) -> Unit = {},
+    onPayPurchaseUdhar: (Purchase) -> Unit = {}
 ) {
     // 0: Financial Overview, 1: Exports & Files
     var mainTab by remember { mutableIntStateOf(0) }
@@ -513,6 +518,182 @@ fun ReportsScreen(
                                 ReportMetricRow("Out of Stock", "$outOfStockCount items", if (outOfStockCount > 0) Error else Success)
                                 HorizontalDivider(color = OutlineSubtle, modifier = Modifier.padding(vertical = 10.dp))
                                 ReportMetricRow("Expired Batches", "$expiredBatchesCount batches", if (expiredBatchesCount > 0) Error else Success)
+                            }
+                        }
+                    }
+
+                    item {
+                        var registerMode by remember { mutableIntStateOf(0) } // 0 = Sales, 1 = Purchases
+                        val dateFmt = remember { java.text.SimpleDateFormat("dd MMM", java.util.Locale.getDefault()) }
+                        PharmacyCard {
+                            Column(
+                                modifier = Modifier.padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text("Invoices Register", style = MaterialTheme.typography.titleMedium, color = OnBackground)
+                                Text(
+                                    "Tap any bill to open its Tax Invoice directly",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = OnSurfaceVariant
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    ReportFilterChip(
+                                        selected = registerMode == 0,
+                                        onClick = { registerMode = 0 },
+                                        label = "Sales (${filteredSales.size})",
+                                        modifier = Modifier.testTag("reports_register_sales_tab")
+                                    )
+                                    ReportFilterChip(
+                                        selected = registerMode == 1,
+                                        onClick = { registerMode = 1 },
+                                        label = "Purchases (${filteredPurchases.size})",
+                                        modifier = Modifier.testTag("reports_register_purchases_tab")
+                                    )
+                                }
+                                if (registerMode == 0) {
+                                    if (filteredSales.isEmpty()) {
+                                        Text("No sales invoices in this timeframe.", style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
+                                    } else {
+                                        filteredSales.take(15).forEachIndexed { idx, s ->
+                                            if (idx > 0) HorizontalDivider(color = OutlineSubtle)
+                                            val due = (s.totalAmount - s.amountPaid).coerceAtLeast(0.0)
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable {
+                                                        FeedbackEngine.tap()
+                                                        onOpenSaleInvoice(s)
+                                                    }
+                                                    .padding(vertical = 6.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                                    Text(s.invoiceNumber, style = MaterialTheme.typography.titleSmall, color = OnBackground)
+                                                    Text(
+                                                        "${s.customerName} · ${dateFmt.format(java.util.Date(s.timestamp))}",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = OnSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Column(horizontalAlignment = Alignment.End) {
+                                                        Text("₹${"%,.2f".format(s.totalAmount)}", style = MaterialTheme.typography.labelLarge, color = OnBackground)
+                                                        Text(
+                                                            if (due > 0.01) "Due ₹${"%,.0f".format(due)}" else "Paid",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = if (due > 0.01) Error else Success
+                                                        )
+                                                    }
+                                                    if (due > 0.01) {
+                                                        FilledTonalButton(
+                                                            onClick = {
+                                                                FeedbackEngine.tap()
+                                                                onCollectSaleDue(s)
+                                                            },
+                                                            shape = RoundedCornerShape(10.dp),
+                                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                            modifier = Modifier
+                                                                .defaultMinSize(minHeight = 48.dp)
+                                                                .testTag("reports_sale_collect_btn_${s.id}")
+                                                        ) {
+                                                            Text("Collect", style = MaterialTheme.typography.labelMedium)
+                                                        }
+                                                    }
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            FeedbackEngine.tap()
+                                                            onOpenSaleInvoice(s)
+                                                        },
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                        modifier = Modifier
+                                                            .defaultMinSize(minHeight = 48.dp)
+                                                            .testTag("reports_sale_invoice_btn_${s.id}")
+                                                    ) {
+                                                        Text("Invoice", style = MaterialTheme.typography.labelMedium)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    if (filteredPurchases.isEmpty()) {
+                                        Text("No purchase invoices in this timeframe.", style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
+                                    } else {
+                                        filteredPurchases.take(15).forEachIndexed { idx, p ->
+                                            if (idx > 0) HorizontalDivider(color = OutlineSubtle)
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable {
+                                                        FeedbackEngine.tap()
+                                                        onOpenPurchaseInvoice(p)
+                                                    }
+                                                    .padding(vertical = 6.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                                    Text(p.invoiceNumber, style = MaterialTheme.typography.titleSmall, color = OnBackground)
+                                                    Text(
+                                                        "${p.supplierName} · ${dateFmt.format(java.util.Date(p.purchaseDate))}",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = OnSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Column(horizontalAlignment = Alignment.End) {
+                                                        Text("₹${"%,.2f".format(p.totalAmount)}", style = MaterialTheme.typography.labelLarge, color = OnBackground)
+                                                        Text(
+                                                            if (p.outstanding > 0.01) "Udhar ₹${"%,.0f".format(p.outstanding)}" else "PAID",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = if (p.outstanding > 0.01) Warning else Success
+                                                        )
+                                                    }
+                                                    if (p.outstanding > 0.01) {
+                                                        FilledTonalButton(
+                                                            onClick = {
+                                                                FeedbackEngine.tap()
+                                                                onPayPurchaseUdhar(p)
+                                                            },
+                                                            shape = RoundedCornerShape(10.dp),
+                                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                            modifier = Modifier
+                                                                .defaultMinSize(minHeight = 48.dp)
+                                                                .testTag("reports_purchase_pay_btn_${p.id}")
+                                                        ) {
+                                                            Text("Pay", style = MaterialTheme.typography.labelMedium)
+                                                        }
+                                                    }
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            FeedbackEngine.tap()
+                                                            onOpenPurchaseInvoice(p)
+                                                        },
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                        modifier = Modifier
+                                                            .defaultMinSize(minHeight = 48.dp)
+                                                            .testTag("reports_purchase_invoice_btn_${p.id}")
+                                                    ) {
+                                                        Text("Invoice", style = MaterialTheme.typography.labelMedium)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

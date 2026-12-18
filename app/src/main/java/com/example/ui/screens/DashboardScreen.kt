@@ -55,7 +55,8 @@ fun DashboardScreen(
     onNavigateToReturns: () -> Unit,
     onNavigateToReports: () -> Unit,
     onNavigateToSettings: () -> Unit,
-    onNavigateToAdmin: (() -> Unit)? = null
+    onNavigateToAdmin: (() -> Unit)? = null,
+    onOpenSaleInvoice: (Sale) -> Unit = {}
 ) {
     var showStockAlertCenter by remember { mutableStateOf(false) }
     val now = remember { System.currentTimeMillis() }
@@ -511,6 +512,11 @@ fun DashboardScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .clickable {
+                                                FeedbackEngine.tap()
+                                                onOpenSaleInvoice(sale)
+                                            }
+                                            .testTag("dashboard_recent_bill_${sale.id}")
                                             .padding(horizontal = 16.dp, vertical = 14.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
@@ -557,21 +563,40 @@ fun DashboardScreen(
                                             }
                                         }
 
-                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
 
-                                        Column(horizontalAlignment = Alignment.End) {
-                                            Text(
-                                                text = "₹${"%,.2f".format(sale.totalAmount)}",
-                                                style = MaterialTheme.typography.titleSmall,
-                                                color = OnBackground
-                                            )
-                                            Spacer(modifier = Modifier.height(4.dp))
-                                            PharmacyBadgePill(
-                                                text = if (isPaid) "Paid" else "Due ₹${"%,.0f".format(balanceDue)}",
-                                                containerColor = if (isPaid) SuccessBg else ErrorBg,
-                                                contentColor = if (isPaid) Success else Error,
-                                                shape = RoundedCornerShape(6.dp)
-                                            )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Column(horizontalAlignment = Alignment.End) {
+                                                Text(
+                                                    text = "₹${"%,.2f".format(sale.totalAmount)}",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = OnBackground
+                                                )
+                                                Spacer(modifier = Modifier.height(4.dp))
+                                                PharmacyBadgePill(
+                                                    text = if (isPaid) "Paid" else "Due ₹${"%,.0f".format(balanceDue)}",
+                                                    containerColor = if (isPaid) SuccessBg else ErrorBg,
+                                                    contentColor = if (isPaid) Success else Error,
+                                                    shape = RoundedCornerShape(6.dp)
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    FeedbackEngine.tap()
+                                                    onOpenSaleInvoice(sale)
+                                                },
+                                                modifier = Modifier.testTag("dashboard_bill_invoice_btn_${sale.id}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Description,
+                                                    contentDescription = "Open Tax Invoice",
+                                                    tint = Primary,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
                                         }
                                     }
 

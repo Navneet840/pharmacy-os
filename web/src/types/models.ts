@@ -58,6 +58,7 @@ export interface Batch {
   id: string;
   productId: string;
   batchNumber: string;
+  mfgDate: number;
   expiryDate: number;
   purchasePrice: number;
   sellingPrice: number;
@@ -69,12 +70,18 @@ export interface SaleItem {
   id: string;
   batchId: string;
   batchNumber: string;
+  mfgDate: number;
+  expiryDate: number;
   productId: string;
   productName: string;
   hsnCode: string;
+  unit: string;
   gstRate: number;
   quantity: number;
+  mrp: number;
   price: number;
+  discountPercent: number;
+  discountAmount: number;
   taxableAmount: number;
   cgstAmount: number;
   sgstAmount: number;
@@ -88,9 +95,16 @@ export interface Sale {
   invoiceNumber: string;
   customerId: string;
   customerName: string;
+  customerContactPerson: string;
+  customerPhone: string;
+  customerAddress: string;
+  customerGstin: string;
+  customerDlNo: string;
+  placeOfSupply: string;
   items: SaleItem[];
   taxType: 'INTRA_STATE' | 'INTER_STATE' | 'NO_GST' | string;
   taxableAmount: number;
+  totalDiscount: number;
   cgstAmount: number;
   sgstAmount: number;
   igstAmount: number;
@@ -108,13 +122,18 @@ export interface PurchaseItem {
   productId: string;
   productName: string;
   hsnCode: string;
+  unit: string;
   gstRate: number;
   batchId: string;
   batchNumber: string;
+  mfgDate: number;
   expiryDate: number;
   quantity: number;
+  mrp: number;
   purchasePrice: number;
   sellingPrice: number;
+  discountPercent: number;
+  discountAmount: number;
   taxableAmount: number;
   cgstAmount: number;
   sgstAmount: number;
@@ -128,10 +147,17 @@ export interface Purchase {
   invoiceNumber: string;
   supplierId: string;
   supplierName: string;
+  supplierContactPerson: string;
+  supplierPhone: string;
+  supplierAddress: string;
+  supplierGstin: string;
+  supplierDlNo: string;
+  placeOfSupply: string;
   purchaseDate: number;
   items: PurchaseItem[];
   taxType: 'INTRA_STATE' | 'INTER_STATE' | 'NO_GST' | string;
   taxableAmount: number;
+  totalDiscount: number;
   cgstAmount: number;
   sgstAmount: number;
   igstAmount: number;
@@ -148,9 +174,13 @@ export interface Purchase {
 export interface Customer {
   id: string;
   name: string;
+  contactPerson: string;
   phone: string;
   email: string;
   address: string;
+  gstin: string;
+  drugLicenseNumber: string;
+  placeOfSupply: string;
   balance: number;
   createdAt: number;
 }
@@ -158,10 +188,13 @@ export interface Customer {
 export interface Supplier {
   id: string;
   name: string;
+  contactPerson: string;
   phone: string;
   email: string;
   address: string;
   gstin: string;
+  drugLicenseNumber: string;
+  placeOfSupply: string;
   balance: number;
   createdAt: number;
 }
@@ -170,6 +203,7 @@ export interface CustomerPayment {
   id: string;
   customerId: string;
   customerName: string;
+  saleId?: string;
   amount: number;
   paymentMethod: string;
   reference: string;
@@ -228,6 +262,15 @@ export interface StoreSettings {
   email: string;
   address: string;
   gstin: string;
+  drugLicenseNumber: string;
+  tagline: string;
+  placeOfSupply: string;
+  bankName: string;
+  bankBranch: string;
+  bankAccountNumber: string;
+  bankIfsc: string;
+  upiId: string;
+  invoiceTerms: string;
   invoicePrefix: string;
   taxRate: number;
   lowStockThreshold: number;
@@ -419,6 +462,16 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   email: 'store@pharmacyos.com',
   address: '123 Healthcare Avenue, Medical District',
   gstin: '29ABCDE1234F1Z5',
+  drugLicenseNumber: '',
+  tagline: 'A single stop for all your Healthcare needs!',
+  placeOfSupply: '',
+  bankName: '',
+  bankBranch: '',
+  bankAccountNumber: '',
+  bankIfsc: '',
+  upiId: '',
+  invoiceTerms:
+    'Goods once sold will not be taken back.\nOur responsibility ceases as soon as goods leave our premises.\nAll disputes subject to local jurisdiction.',
   invoicePrefix: 'INV',
   taxRate: 12.0,
   lowStockThreshold: 10,

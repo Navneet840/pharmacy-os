@@ -9,6 +9,7 @@ import {
   ArrowUpRight,
   IndianRupee,
   TrendingUp,
+  FileText,
 } from 'lucide-react';
 import { formatDate, formatDateTime, formatINR, todayDateKey } from '../lib/security';
 import {
@@ -41,6 +42,7 @@ interface DashboardPageProps {
   customers: Customer[];
   suppliers: Supplier[];
   onNavigate: (tab: StoreNavTab) => void;
+  onOpenSaleInvoice: (sale: Sale) => void;
 }
 
 export const DashboardPage: React.FC<DashboardPageProps> = ({
@@ -52,6 +54,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   customers,
   suppliers,
   onNavigate,
+  onOpenSaleInvoice,
 }) => {
   const now = Date.now();
   const todayKey = todayDateKey(now);
@@ -382,12 +385,17 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   <th className="px-4 py-2.5">Items</th>
                   <th className="px-4 py-2.5">Payment</th>
                   <th className="px-4 py-2.5">Date &amp; Time</th>
-                  <th className="px-5 py-2.5 text-right">Total</th>
+                  <th className="px-4 py-2.5 text-right">Total</th>
+                  <th className="px-5 py-2.5 text-right">Invoice</th>
                 </tr>
               </thead>
               <tbody>
                 {sales.slice(0, 8).map((sale) => (
-                  <tr key={sale.id} className={tableBodyRowClass}>
+                  <tr
+                    key={sale.id}
+                    onClick={() => onOpenSaleInvoice(sale)}
+                    className={`${tableBodyRowClass} cursor-pointer`}
+                  >
                     <td className="px-5 py-3 font-mono font-bold text-mineral-primary">{sale.invoiceNumber}</td>
                     <td className="px-4 py-3 font-bold text-mineral-ink">{sale.customerName}</td>
                     <td className="px-4 py-3 text-mineral-muted">{sale.items.length} lines</td>
@@ -395,13 +403,25 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       <StatusBadge label={sale.paymentMethod} tone="neutral" />
                     </td>
                     <td className="px-4 py-3 text-mineral-muted">{formatDateTime(sale.timestamp)}</td>
-                    <td className="px-5 py-3 text-right">
+                    <td className="px-4 py-3 text-right">
                       <div className="font-extrabold tabular-nums text-mineral-ink">{formatINR(sale.totalAmount)}</div>
                       {sale.amountPaid < sale.totalAmount ? (
                         <div className="text-[11px] font-bold text-mineral-warning tabular-nums">
                           Due {formatINR(sale.totalAmount - sale.amountPaid)}
                         </div>
                       ) : null}
+                    </td>
+                    <td className="px-5 py-3 text-right">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenSaleInvoice(sale);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-mineral-outline bg-white px-2.5 py-1 text-[11px] font-bold text-mineral-primary hover:border-mineral-primary hover:bg-mineral-well"
+                      >
+                        <FileText className="h-3.5 w-3.5" /> Invoice
+                      </button>
                     </td>
                   </tr>
                 ))}

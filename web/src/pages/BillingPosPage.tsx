@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
   Plus,
-  Minus,
   Trash2,
   Printer,
   CheckCircle2,
@@ -20,7 +19,12 @@ import {
   searchForCounter,
   type DictionaryMedicine,
 } from '../lib/medicineDictionary';
-import { cleanMoney, formatDate, formatDateTime, formatINR, friendlyErrorMessage } from '../lib/security';
+import {
+  cleanMoney,
+  formatDate,
+  formatINR,
+  friendlyErrorMessage,
+} from '../lib/security';
 import { createBatchRecord, createProductRecord, createSaleBill } from '../services/pharmacyRepo';
 import {
   DAY_MS,
@@ -34,6 +38,7 @@ import {
   KbdHint,
   MineralCard,
   Modal,
+  QtyStepperInput,
   StatusBadge,
   inputClass,
   labelClass,
@@ -47,11 +52,16 @@ interface CartRow {
   key: string;
   productId: string;
   productName: string;
+  unit: string;
   batchId: string;
   batchNumber: string;
+  mfgDate: number;
+  expiryDate: number;
   hsnCode: string;
   gstRate: number;
+  mrp: number;
   price: number;
+  discountPercent: number;
   quantity: number;
   maxStock: number;
 }
@@ -63,6 +73,7 @@ interface BillingPosPageProps {
   batches: Batch[];
   customers: Customer[];
   sales: Sale[];
+  onOpenSaleInvoice: (sale: Sale) => void;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
@@ -73,6 +84,7 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
   batches,
   customers,
   sales,
+  onOpenSaleInvoice,
   onNotify,
 }) => {
   const [dictionary, setDictionary] = useState<DictionaryMedicine[]>([]);
@@ -81,6 +93,7 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
   const [taxType, setTaxType] = useState<GstTaxType>(settings.gstEnabled ? 'INTRA_STATE' : 'NO_GST');
   const [selectedCustomerId, setSelectedCustomerId] = useState('');
   const [walkInName, setWalkInName] = useState('Walk-in Customer');
+  const [placeOfSupply, setPlaceOfSupply] = useState(settings.placeOfSupply || '');
   const [paymentMethod, setPaymentMethod] = useState('Cash');
   const [amountPaidInput, setAmountPaidInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -92,8 +105,6 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
   const [qsBatchNo, setQsBatchNo] = useState('BAT-01');
   const [qsSaving, setQsSaving] = useState(false);
 
-  // Printable Receipt modal
-  const [receiptSale, setReceiptSale] = useState<Sale | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -162,11 +173,16 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
           key: rowKey,
           productId: product.id,
           productName: product.name,
+          unit: product.unit || 'PCS',
           batchId: batch.id,
           batchNumber: batch.batchNumber,
+          mfgDate: batch.mfgDate || 0,
+          expiryDate: batch.expiryDate || 0,
           hsnCode: product.hsnCode || '3004',
           gstRate: product.taxRate ?? settings.taxRate ?? 12,
+          mrp: cleanMoney(batch.sellingPrice > 0 ? batch.sellingPrice : product.sellingPrice),
           price,
+          discountPercent: 0,
           quantity: 1,
           maxStock: batch.quantity,
         },
@@ -175,10 +191,20 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
   };
 
   const cartSummary = useMemo(() => {
-    const lines = cart.map((c) =>
-      calculateInclusiveLine(cleanMoney(c.price * c.quantity), c.gstRate, c.quantity, c.hsnCode, taxType),
-    );
-    return summarizeGstLines(lines, taxType);
+    let totalDiscount = 0;
+    const lines = cart.map((c) => {
+      const rawGross = cleanMoney(c.price * c.quantity);
+      const discAmt = cleanMoney((rawGross * (c.discountPercent || 0)) / 100);
+      totalDiscount = cleanMoney(totalDiscount + discAmt);
+      return calculateInclusiveLine(
+        cleanMoney(Math.max(0, rawGross - discAmt)),
+        c.gstRate,
+        c.quantity,
+        c.hsnCode,
+        taxType,
+      );
+    });
+    return { ...summarizeGstLines(lines, taxType), totalDiscount };
   }, [cart, taxType]);
 
   const effectivePaid = useMemo(() => {
@@ -193,19 +219,31 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
     try {
       const cust = customers.find((c) => c.id === selectedCustomerId);
       const customerName = cust?.name || walkInName.trim() || 'Walk-in Customer';
+      const pos = placeOfSupply.trim() || cust?.placeOfSupply || settings.placeOfSupply || '';
       const result = await createSaleBill({
         tenantId,
         customerId: cust?.id,
         customerName,
+        customerContactPerson: cust?.contactPerson,
+        customerPhone: cust?.phone,
+        customerAddress: cust?.address,
+        customerGstin: cust?.gstin,
+        customerDlNo: cust?.drugLicenseNumber,
+        placeOfSupply: pos,
         items: cart.map((c) => ({
           batchId: c.batchId,
           batchNumber: c.batchNumber,
+          mfgDate: c.mfgDate,
+          expiryDate: c.expiryDate,
           productId: c.productId,
           productName: c.productName,
           hsnCode: c.hsnCode,
+          unit: c.unit,
           gstRate: c.gstRate,
           quantity: c.quantity,
+          mrp: c.mrp,
           price: c.price,
+          discountPercent: c.discountPercent,
         })),
         paymentMethod,
         amountPaid: effectivePaid,
@@ -216,10 +254,17 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
       const syntheticSale: Sale = {
         id: result.saleId,
         invoiceNumber: result.invoiceNumber,
-        customerId: cust?.id || '',
+        customerId: result.customerId || cust?.id || '',
         customerName,
+        customerContactPerson: cust?.contactPerson || '',
+        customerPhone: cust?.phone || '',
+        customerAddress: cust?.address || '',
+        customerGstin: cust?.gstin || '',
+        customerDlNo: cust?.drugLicenseNumber || '',
+        placeOfSupply: pos,
         taxType,
         taxableAmount: cartSummary.taxableTotal,
+        totalDiscount: result.totalDiscount,
         cgstAmount: cartSummary.cgstTotal,
         sgstAmount: cartSummary.sgstTotal,
         igstAmount: cartSummary.igstTotal,
@@ -231,17 +276,26 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
         timestamp: Date.now(),
         createdBy: '',
         items: cart.map((c, idx) => {
-          const bd = calculateInclusiveLine(c.price * c.quantity, c.gstRate, c.quantity, c.hsnCode, taxType);
+          const rawGross = cleanMoney(c.price * c.quantity);
+          const discAmt = cleanMoney((rawGross * (c.discountPercent || 0)) / 100);
+          const netGross = cleanMoney(Math.max(0, rawGross - discAmt));
+          const bd = calculateInclusiveLine(netGross, c.gstRate, c.quantity, c.hsnCode, taxType);
           return {
             id: `${idx}`,
             batchId: c.batchId,
             batchNumber: c.batchNumber,
+            mfgDate: c.mfgDate,
+            expiryDate: c.expiryDate,
             productId: c.productId,
             productName: c.productName,
             hsnCode: bd.hsnCode,
+            unit: c.unit,
             gstRate: bd.gstRate,
             quantity: c.quantity,
+            mrp: c.mrp,
             price: c.price,
+            discountPercent: c.discountPercent,
+            discountAmount: discAmt,
             taxableAmount: bd.taxableAmount,
             cgstAmount: bd.cgstAmount,
             sgstAmount: bd.sgstAmount,
@@ -254,7 +308,7 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
 
       setCart([]);
       setAmountPaidInput('');
-      setReceiptSale(syntheticSale);
+      onOpenSaleInvoice(syntheticSale);
       onNotify(`Invoice ${result.invoiceNumber} generated (${formatINR(result.totalAmount)})`);
     } catch (err) {
       onNotify(friendlyErrorMessage(err, 'Checkout failed.'), true);
@@ -269,7 +323,7 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (quickStockEntry || receiptSale) return;
+      if (quickStockEntry) return;
       const activeTag = (document.activeElement?.tagName || '').toLowerCase();
       const inInput = activeTag === 'input' || activeTag === 'textarea' || activeTag === 'select';
 
@@ -284,7 +338,7 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [quickStockEntry, receiptSale]);
+  }, [quickStockEntry]);
 
   const handleSearchEnter = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key !== 'Enter') return;
@@ -317,11 +371,12 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
         reorderLevel: 10,
         taxRate: quickStockEntry.gstRate,
       });
+      const expMs = Date.now() + 365 * DAY_MS;
       const batchId = await createBatchRecord({
         tenantId,
         productId,
         batchNumber: qsBatchNo.trim() || 'BAT-01',
-        expiryDate: Date.now() + 365 * DAY_MS,
+        expiryDate: expMs,
         purchasePrice: cleanMoney(mrp * 0.78),
         sellingPrice: cleanMoney(mrp),
         quantity: qty,
@@ -333,11 +388,16 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
           key: `${productId}::${batchId}`,
           productId,
           productName: quickStockEntry.brandName,
+          unit: quickStockEntry.packUnit || 'PCS',
           batchId,
           batchNumber: qsBatchNo.trim() || 'BAT-01',
+          mfgDate: 0,
+          expiryDate: expMs,
           hsnCode: quickStockEntry.hsnCode || '3004',
           gstRate: quickStockEntry.gstRate ?? 12,
+          mrp: cleanMoney(mrp),
           price: cleanMoney(mrp),
+          discountPercent: 0,
           quantity: 1,
           maxStock: qty,
         },
@@ -507,7 +567,7 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
                   <button
                     key={s.id}
                     type="button"
-                    onClick={() => setReceiptSale(s)}
+                    onClick={() => onOpenSaleInvoice(s)}
                     className={secondaryBtnClass}
                   >
                     <Printer className="h-3.5 w-3.5 text-mineral-primary" />
@@ -571,7 +631,12 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
               <label className={labelClass}>Customer</label>
               <select
                 value={selectedCustomerId}
-                onChange={(e) => setSelectedCustomerId(e.target.value)}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  setSelectedCustomerId(id);
+                  const cust = customers.find((c) => c.id === id);
+                  if (cust?.placeOfSupply) setPlaceOfSupply(cust.placeOfSupply);
+                }}
                 className={inputClass}
               >
                 <option value="">Walk-in Customer</option>
@@ -594,7 +659,16 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
             ) : (
               <div>
                 <label className={labelClass}>Payment Mode</label>
-                <select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)} className={inputClass}>
+                <select
+                  value={paymentMethod}
+                  onChange={(e) => {
+                    const m = e.target.value;
+                    setPaymentMethod(m);
+                    if (m === 'Dues') setAmountPaidInput('0');
+                    else if (amountPaidInput === '0') setAmountPaidInput('');
+                  }}
+                  className={inputClass}
+                >
                   <option>Cash</option>
                   <option>UPI</option>
                   <option>Card</option>
@@ -604,16 +678,32 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
             )}
           </div>
 
+          <div>
+            <label className={labelClass}>Place of Supply (Optional)</label>
+            <input
+              value={placeOfSupply}
+              onChange={(e) => setPlaceOfSupply(e.target.value)}
+              placeholder="e.g. Maharashtra (27)"
+              className={inputClass}
+            />
+          </div>
+
           {!selectedCustomerId ? (
             <div className="grid grid-cols-4 gap-1.5">
               {['Cash', 'UPI', 'Card', 'Dues'].map((m) => (
                 <button
                   key={m}
                   type="button"
-                  onClick={() => setPaymentMethod(m)}
+                  onClick={() => {
+                    setPaymentMethod(m);
+                    if (m === 'Dues') setAmountPaidInput('0');
+                    else if (amountPaidInput === '0') setAmountPaidInput('');
+                  }}
                   className={`rounded-xl border py-1.5 text-xs font-bold transition ${
                     paymentMethod === m
-                      ? 'border-mineral-primary bg-mineral-primary-container text-mineral-on-primary-container'
+                      ? m === 'Dues'
+                        ? 'border-amber-600 bg-amber-50 text-amber-800'
+                        : 'border-mineral-primary bg-mineral-primary-container text-mineral-on-primary-container'
                       : 'border-mineral-outline bg-white text-mineral-muted hover:bg-mineral-well'
                   }`}
                 >
@@ -631,66 +721,59 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
                 start billing.
               </div>
             ) : (
-              cart.map((row) => (
-                <div
-                  key={row.key}
-                  className="flex items-center justify-between gap-2 rounded-xl border border-mineral-outline-subtle bg-mineral-well/65 p-2.5"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-xs font-extrabold text-mineral-ink">{row.productName}</div>
-                    <div className="text-[11px] text-mineral-muted tabular-nums">
-                      {row.batchNumber} • {formatINR(row.price)} ={' '}
-                      <span className="font-bold text-mineral-ink">{formatINR(row.price * row.quantity)}</span>
+              cart.map((row) => {
+                const rawGross = row.price * row.quantity;
+                const netLine = rawGross * (1 - (row.discountPercent || 0) / 100);
+                return (
+                  <div
+                    key={row.key}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-mineral-outline-subtle bg-mineral-well/65 p-2.5"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-xs font-extrabold text-mineral-ink">{row.productName}</div>
+                      <div className="text-[11px] text-mineral-muted tabular-nums flex flex-wrap items-center gap-x-1.5">
+                        <span>{row.batchNumber} • {formatINR(row.price)}</span>
+                        <label className="inline-flex items-center gap-1">
+                          <span>Disc%</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            step="0.5"
+                            value={row.discountPercent}
+                            onChange={(e) => {
+                              const d = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+                              setCart((prev) => prev.map((r) => (r.key === row.key ? { ...r, discountPercent: d } : r)));
+                            }}
+                            className="w-12 rounded border border-mineral-outline bg-white px-1 py-0.5 text-center text-[10px] font-bold"
+                          />
+                        </label>
+                        <span>= <strong className="text-mineral-ink">{formatINR(netLine)}</strong></span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <QtyStepperInput
+                        compact
+                        min={1}
+                        max={row.maxStock}
+                        value={row.quantity}
+                        ariaLabel={`Quantity for ${row.productName}`}
+                        onBelowMin={() => setCart((prev) => prev.filter((r) => r.key !== row.key))}
+                        onChange={(qty) =>
+                          setCart((prev) => prev.map((r) => (r.key === row.key ? { ...r, quantity: qty } : r)))
+                        }
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setCart((prev) => prev.filter((r) => r.key !== row.key))}
+                        className="ml-0.5 flex h-7 w-7 items-center justify-center rounded-lg text-mineral-error hover:bg-mineral-error-bg"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setCart((prev) =>
-                          prev
-                            .map((r) => (r.key === row.key ? { ...r, quantity: r.quantity - 1 } : r))
-                            .filter((r) => r.quantity > 0),
-                        )
-                      }
-                      className="flex h-7 w-7 items-center justify-center rounded-lg border border-mineral-outline bg-white hover:bg-mineral-well"
-                    >
-                      <Minus className="h-3.5 w-3.5" />
-                    </button>
-                    <input
-                      type="number"
-                      min={1}
-                      max={row.maxStock}
-                      value={row.quantity}
-                      onChange={(e) => {
-                        const val = Math.max(1, Math.min(row.maxStock, Math.trunc(Number(e.target.value) || 1)));
-                        setCart((prev) => prev.map((r) => (r.key === row.key ? { ...r, quantity: val } : r)));
-                      }}
-                      className="w-11 rounded-lg border border-mineral-outline bg-white py-1 text-center text-xs font-bold tabular-nums focus:border-mineral-primary focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setCart((prev) =>
-                          prev.map((r) =>
-                            r.key === row.key ? { ...r, quantity: Math.min(r.maxStock, r.quantity + 1) } : r,
-                          ),
-                        )
-                      }
-                      className="flex h-7 w-7 items-center justify-center rounded-lg border border-mineral-outline bg-white hover:bg-mineral-well"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setCart((prev) => prev.filter((r) => r.key !== row.key))}
-                      className="ml-0.5 flex h-7 w-7 items-center justify-center rounded-lg text-mineral-error hover:bg-mineral-error-bg"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
 
@@ -700,6 +783,12 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
               <span>Taxable Value</span>
               <span className="font-semibold tabular-nums">{formatINR(cartSummary.taxableTotal)}</span>
             </div>
+            {cartSummary.totalDiscount > 0 ? (
+              <div className="flex justify-between text-mineral-success">
+                <span>Discount Applied</span>
+                <span className="font-semibold tabular-nums">-{formatINR(cartSummary.totalDiscount)}</span>
+              </div>
+            ) : null}
             {taxType === 'INTRA_STATE' ? (
               <div className="flex justify-between text-mineral-muted">
                 <span>CGST + SGST</span>
@@ -747,9 +836,22 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
               min="0"
               value={amountPaidInput}
               onChange={(e) => setAmountPaidInput(e.target.value)}
-              placeholder={cartSummary.grossTotal > 0 ? String(cartSummary.grossTotal) : '0.00'}
+              placeholder={
+                paymentMethod === 'Dues'
+                  ? '0 (Full Dues)'
+                  : cartSummary.grossTotal > 0
+                    ? String(cartSummary.grossTotal)
+                    : '0.00'
+              }
               className={inputClass}
             />
+            {cart.length > 0 && cartSummary.grossTotal - effectivePaid > 0.01 ? (
+              <div className="rounded-xl border border-amber-500/35 bg-amber-50 px-3 py-2 text-[11px] font-bold text-amber-800">
+                Due {formatINR(cartSummary.grossTotal - effectivePaid)} will be recorded in{' '}
+                {(customers.find((c) => c.id === selectedCustomerId)?.name || walkInName.trim() || 'Walk-in Customer')} Khata
+                {!selectedCustomerId ? ' (auto-linked account)' : ''}.
+              </div>
+            ) : null}
           </div>
 
           <button
@@ -785,14 +887,12 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
               />
             </div>
             <div>
-              <label className={labelClass}>Opening Qty</label>
-              <input
-                type="number"
-                min="1"
-                required
-                value={qsQty}
-                onChange={(e) => setQsQty(e.target.value)}
-                className={inputClass}
+              <label className={labelClass}>Opening Qty (+/- or type)</label>
+              <QtyStepperInput
+                min={1}
+                value={Math.max(1, Math.trunc(Number(qsQty) || 20))}
+                ariaLabel="Opening quantity"
+                onChange={(val) => setQsQty(String(val))}
               />
             </div>
           </div>
@@ -810,105 +910,6 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
             </button>
           </div>
         </form>
-      </Modal>
-
-      {/* Printable GST Invoice Modal */}
-      <Modal
-        open={Boolean(receiptSale)}
-        onClose={() => setReceiptSale(null)}
-        title={`GST Invoice ${receiptSale?.invoiceNumber || ''}`}
-        maxWidth="max-w-2xl"
-      >
-        {receiptSale ? (
-          <div className="space-y-4">
-            <div className="rounded-xl border border-mineral-outline p-5 bg-white text-black space-y-4">
-              <div className="flex flex-wrap justify-between gap-2 border-b border-gray-200 pb-3">
-                <div>
-                  <div className="text-lg font-extrabold">{settings.storeName}</div>
-                  {settings.legalName ? <div className="text-xs text-gray-600">{settings.legalName}</div> : null}
-                  {settings.address ? <div className="text-xs text-gray-600">{settings.address}</div> : null}
-                  <div className="text-xs text-gray-600">
-                    {settings.phone ? `Ph: ${settings.phone} ` : ''}
-                    {settings.gstin ? `• GSTIN: ${settings.gstin}` : ''}
-                  </div>
-                </div>
-                <div className="text-right text-xs">
-                  <div className="font-mono font-bold text-sm">{receiptSale.invoiceNumber}</div>
-                  <div>{formatDateTime(receiptSale.timestamp)}</div>
-                  <div className="font-semibold mt-1">Customer: {receiptSale.customerName}</div>
-                  <div>Mode: {receiptSale.paymentMethod}</div>
-                </div>
-              </div>
-
-              <table className="w-full text-xs">
-                <thead>
-                  <tr className="border-b border-gray-300 text-left font-bold">
-                    <th className="py-1.5">Medicine</th>
-                    <th className="py-1.5">HSN</th>
-                    <th className="py-1.5 text-right">Qty</th>
-                    <th className="py-1.5 text-right">Rate</th>
-                    <th className="py-1.5 text-right">GST%</th>
-                    <th className="py-1.5 text-right">Amount</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {receiptSale.items.map((it) => (
-                    <tr key={it.id} className="border-b border-gray-100">
-                      <td className="py-1.5">
-                        <div className="font-semibold">{it.productName}</div>
-                        {it.batchNumber ? <div className="text-[10px] text-gray-500">Batch: {it.batchNumber}</div> : null}
-                      </td>
-                      <td className="py-1.5 font-mono">{it.hsnCode || '3004'}</td>
-                      <td className="py-1.5 text-right tabular-nums">{it.quantity}</td>
-                      <td className="py-1.5 text-right tabular-nums">{formatINR(it.price)}</td>
-                      <td className="py-1.5 text-right tabular-nums">{it.gstRate}%</td>
-                      <td className="py-1.5 text-right font-semibold tabular-nums">{formatINR(it.subtotal)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-
-              <div className="flex justify-end">
-                <div className="w-64 space-y-1 text-xs">
-                  <div className="flex justify-between">
-                    <span>Taxable Total</span>
-                    <span className="tabular-nums">{formatINR(receiptSale.taxableAmount)}</span>
-                  </div>
-                  {receiptSale.igstAmount > 0 ? (
-                    <div className="flex justify-between">
-                      <span>IGST</span>
-                      <span className="tabular-nums">{formatINR(receiptSale.igstAmount)}</span>
-                    </div>
-                  ) : (
-                    <>
-                      <div className="flex justify-between">
-                        <span>CGST</span>
-                        <span className="tabular-nums">{formatINR(receiptSale.cgstAmount)}</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span>SGST</span>
-                        <span className="tabular-nums">{formatINR(receiptSale.sgstAmount)}</span>
-                      </div>
-                    </>
-                  )}
-                  <div className="flex justify-between border-t border-gray-300 pt-1 text-sm font-extrabold">
-                    <span>Total Paid ({receiptSale.paymentMethod})</span>
-                    <span className="tabular-nums">{formatINR(receiptSale.totalAmount)}</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 no-print">
-              <button type="button" onClick={() => setReceiptSale(null)} className={secondaryBtnClass}>
-                Close
-              </button>
-              <button type="button" onClick={() => window.print()} className={primaryBtnClass}>
-                <Printer className="h-4 w-4" /> Print / Save PDF
-              </button>
-            </div>
-          </div>
-        ) : null}
       </Modal>
     </div>
   );

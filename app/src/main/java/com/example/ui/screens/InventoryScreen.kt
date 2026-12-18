@@ -53,6 +53,7 @@ import com.example.ui.theme.*
 import com.example.util.DictionaryMedicine
 import com.example.util.FeedbackEngine
 import com.example.util.GstTaxEngine
+import com.example.util.InvoiceDocumentManager
 import com.example.util.MedicineDictionary
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
@@ -92,7 +93,7 @@ fun InventoryScreen(
     onNavigateBack: (() -> Unit)? = null,
     onAddProduct: ((name: String, code: String, hsnCode: String, genericName: String, category: String, manufacturer: String, unit: String, purchasePrice: Double, sellingPrice: Double, reorderLevel: Int, taxRate: Double, onSuccess: () -> Unit) -> Unit)? = null,
     onUpdateProduct: ((productId: String, name: String, code: String, hsnCode: String, genericName: String, category: String, manufacturer: String, unit: String, purchasePrice: Double, sellingPrice: Double, reorderLevel: Int, taxRate: Double, onSuccess: () -> Unit) -> Unit)? = null,
-    onAddBatch: ((productId: String, batchNumber: String, expiryDate: Long, purchasePrice: Double, sellingPrice: Double, quantity: Int, onSuccess: () -> Unit) -> Unit)? = null,
+    onAddBatch: ((productId: String, batchNumber: String, expiryDate: Long, purchasePrice: Double, sellingPrice: Double, quantity: Int, mfgDate: Long, onSuccess: () -> Unit) -> Unit)? = null,
     onStockAdjustment: ((productId: String, batchId: String, quantityChange: Int, reason: String, onSuccess: () -> Unit) -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -1431,13 +1432,14 @@ fun AddBatchDialog(
     product: Product,
     onDismiss: () -> Unit,
     onSuccess: (String) -> Unit,
-    onAddBatchExternal: ((productId: String, batchNumber: String, expiryDate: Long, purchasePrice: Double, sellingPrice: Double, quantity: Int, onSuccess: () -> Unit) -> Unit)?
+    onAddBatchExternal: ((productId: String, batchNumber: String, expiryDate: Long, purchasePrice: Double, sellingPrice: Double, quantity: Int, mfgDate: Long, onSuccess: () -> Unit) -> Unit)?
 ) {
     val coroutineScope = rememberCoroutineScope()
     var batchNumber by remember { mutableStateOf("BAT-${System.currentTimeMillis().toString().takeLast(4)}") }
     var quantity by remember { mutableStateOf("50") }
     var purchasePrice by remember { mutableStateOf(product.purchasePrice.toString()) }
     var sellingPrice by remember { mutableStateOf(product.sellingPrice.toString()) }
+    var mfgDateText by remember { mutableStateOf("") }
     var monthsToExpiry by remember { mutableStateOf("12") }
     var isSubmitting by remember { mutableStateOf(false) }
 
@@ -1456,12 +1458,13 @@ fun AddBatchDialog(
                     val mrp = sellingPrice.toDoubleOrNull() ?: product.sellingPrice
                     val months = monthsToExpiry.toLongOrNull() ?: 12L
                     val expiryDate = System.currentTimeMillis() + (months * 30L * 24 * 3600 * 1000)
+                    val mfgMs = InvoiceDocumentManager.parseMonthYearToMillis(mfgDateText)
 
                     isSubmitting = true
                     coroutineScope.launch {
                         try {
                             if (onAddBatchExternal != null) {
-                                onAddBatchExternal(product.id, batchNumber.trim(), expiryDate, cost, mrp, qty) {
+                                onAddBatchExternal(product.id, batchNumber.trim(), expiryDate, cost, mrp, qty, mfgMs) {
                                     onSuccess(batchNumber)
                                 }
                             } else {
@@ -1477,14 +1480,25 @@ fun AddBatchDialog(
         }
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedTextField(
-                value = batchNumber,
-                onValueChange = { batchNumber = it },
-                label = { Text("Batch Number *") },
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = batchNumber,
+                    onValueChange = { batchNumber = it },
+                    label = { Text("Batch Number *") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1.2f)
+                )
+                OutlinedTextField(
+                    value = mfgDateText,
+                    onValueChange = { mfgDateText = it },
+                    label = { Text("MFG (MM/yyyy)") },
+                    placeholder = { Text("e.g. 07/2024") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = quantity,
@@ -1718,11 +1732,12 @@ fun MedicineDetailsDialog(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(b.batchNumber, style = MaterialTheme.typography.titleSmall)
+                                val mfgPrefix = if (b.mfgDate > 0L) "Mfg: ${InvoiceDocumentManager.formatMonthYear(b.mfgDate)} · " else ""
                                 Text(
                                     text = when {
-                                        isExpired -> "Expired · $expStr"
-                                        isNearExpiry -> "Expiring soon · $expStr"
-                                        else -> "Exp: $expStr"
+                                        isExpired -> "${mfgPrefix}Expired · $expStr"
+                                        isNearExpiry -> "${mfgPrefix}Expiring soon · $expStr"
+                                        else -> "${mfgPrefix}Exp: $expStr"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = when {

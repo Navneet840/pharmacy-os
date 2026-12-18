@@ -14,6 +14,8 @@ import { formatINR, friendlyErrorMessage } from './lib/security';
 import { mapMembership, mapTenant } from './services/mappers';
 import {
   checkIsPlatformAdmin,
+  recordCustomerPaymentTx,
+  recordSupplierPaymentTx,
   subscribeStoreData,
   subscribeStoreSupport,
   subscribeSubscriptionConfig,
@@ -46,8 +48,23 @@ import {
   type SupportMessage,
   type SupportThread,
 } from './types/models';
-import { ImageLightbox, MineralCard, ToastBanner, primaryBtnClass } from './components/UiPrimitives';
+import {
+  ImageLightbox,
+  MineralCard,
+  Modal,
+  ToastBanner,
+  inputClass,
+  labelClass,
+  primaryBtnClass,
+  secondaryBtnClass,
+} from './components/UiPrimitives';
 import { SidebarLayout, type QuickSearchItem } from './components/SidebarLayout';
+import { TaxInvoiceModal } from './components/TaxInvoiceModal';
+import {
+  normalizePurchaseToInvoice,
+  normalizeSaleToInvoice,
+  type NormalizedInvoice,
+} from './lib/invoicePdf';
 import {
   CreateStoreOnboardingPage,
   FirebaseConfigMissingPage,
@@ -96,7 +113,69 @@ export function App() {
 
   const [toast, setToast] = useState<{ error?: string | null; success?: string | null }>({});
   const [zoomSrc, setZoomSrc] = useState<string | null>(null);
+  const [activeInvoice, setActiveInvoice] = useState<NormalizedInvoice | null>(null);
   const [sessionRefreshTick, setSessionRefreshTick] = useState(0);
+
+  const [settleTarget, setSettleTarget] = useState<{
+    kind: 'SALE' | 'PURCHASE';
+    docId: string;
+    invoiceNumber: string;
+    partyId: string;
+    partyName: string;
+    outstanding: number;
+    totalAmount: number;
+  } | null>(null);
+  const [settleAmount, setSettleAmount] = useState('');
+  const [settleMethod, setSettleMethod] = useState('Cash');
+  const [settleRef, setSettleRef] = useState('');
+  const [settling, setSettling] = useState(false);
+
+  const openSaleInvoice = useCallback(
+    (sale: Sale) => {
+      setActiveInvoice(normalizeSaleToInvoice(sale, settings, customers, products, batches));
+    },
+    [batches, customers, products, settings],
+  );
+
+  const openPurchaseInvoice = useCallback(
+    (purchase: Purchase) => {
+      setActiveInvoice(normalizePurchaseToInvoice(purchase, settings, suppliers, products, batches));
+    },
+    [batches, products, settings, suppliers],
+  );
+
+  const openSettleSale = useCallback((sale: Sale) => {
+    const due = Math.max(0, sale.totalAmount - sale.amountPaid);
+    if (due <= 0.01) return;
+    setSettleTarget({
+      kind: 'SALE',
+      docId: sale.id,
+      invoiceNumber: sale.invoiceNumber,
+      partyId: sale.customerId,
+      partyName: sale.customerName || 'Walk-in Customer',
+      outstanding: due,
+      totalAmount: sale.totalAmount,
+    });
+    setSettleAmount(String(due));
+    setSettleMethod('Cash');
+    setSettleRef(sale.invoiceNumber);
+  }, []);
+
+  const openSettlePurchase = useCallback((pur: Purchase) => {
+    if (pur.outstanding <= 0.01) return;
+    setSettleTarget({
+      kind: 'PURCHASE',
+      docId: pur.id,
+      invoiceNumber: pur.invoiceNumber,
+      partyId: pur.supplierId,
+      partyName: pur.supplierName || 'General Supplier',
+      outstanding: pur.outstanding,
+      totalAmount: pur.totalAmount,
+    });
+    setSettleAmount(String(pur.outstanding));
+    setSettleMethod('Bank Transfer');
+    setSettleRef(pur.invoiceNumber);
+  }, []);
 
   const toastTimerRef = useRef<number | null>(null);
   const notify = useCallback((msg: string, isError = false) => {
@@ -123,6 +202,7 @@ export function App() {
     setSupportThread(null);
     setSupportMessages([]);
     setAdminSupportThreads([]);
+    setActiveInvoice(null);
     setMode('store');
     setStoreTab('dashboard');
     setAdminTab('overview');
@@ -342,16 +422,26 @@ export function App() {
       badge: c.balance > 0 ? `Due ${formatINR(c.balance, false)}` : 'Clear',
       onSelect: () => setStoreTab('customers'),
     }));
-    const invItems: QuickSearchItem[] = sales.slice(0, 25).map((s) => ({
-      id: `sale-${s.id}`,
-      group: 'Invoice',
-      title: `${s.invoiceNumber} — ${s.customerName}`,
-      subtitle: `${s.items.length} items • ${s.paymentMethod}`,
-      badge: formatINR(s.totalAmount, false),
-      onSelect: () => setStoreTab('reports'),
-    }));
+    const invItems: QuickSearchItem[] = [
+      ...sales.slice(0, 20).map((s) => ({
+        id: `sale-${s.id}`,
+        group: 'Invoice' as const,
+        title: `${s.invoiceNumber} — ${s.customerName}`,
+        subtitle: `Sale • ${s.items.length} items • ${s.paymentMethod}`,
+        badge: formatINR(s.totalAmount, false),
+        onSelect: () => openSaleInvoice(s),
+      })),
+      ...purchases.slice(0, 15).map((p) => ({
+        id: `pur-${p.id}`,
+        group: 'Invoice' as const,
+        title: `${p.invoiceNumber} — ${p.supplierName}`,
+        subtitle: `Purchase • ${p.items.length} items • ${p.paymentStatus === 'UNPAID' ? 'UDHAR' : p.paymentStatus}`,
+        badge: formatINR(p.totalAmount, false),
+        onSelect: () => openPurchaseInvoice(p),
+      })),
+    ];
     return [...navItems, ...medItems, ...custItems, ...invItems];
-  }, [customers, products, sales]);
+  }, [customers, openPurchaseInvoice, openSaleInvoice, products, purchases, sales]);
 
   const adminQuickItems = useMemo<QuickSearchItem[]>(
     () => [
@@ -578,6 +668,7 @@ export function App() {
             customers={customers}
             suppliers={suppliers}
             onNavigate={setStoreTab}
+            onOpenSaleInvoice={openSaleInvoice}
           />
         ) : null}
 
@@ -589,6 +680,7 @@ export function App() {
             batches={batches}
             customers={customers}
             sales={sales}
+            onOpenSaleInvoice={openSaleInvoice}
             onNotify={notify}
           />
         ) : null}
@@ -606,9 +698,12 @@ export function App() {
         {storeTab === 'purchases' ? (
           <PurchasesPage
             tenantId={tenant.tenantId}
+            settings={settings}
             products={products}
             suppliers={suppliers}
             purchases={purchases}
+            onOpenPurchaseInvoice={openPurchaseInvoice}
+            onPayPurchase={openSettlePurchase}
             onNotify={notify}
           />
         ) : null}
@@ -618,6 +713,9 @@ export function App() {
             tenantId={tenant.tenantId}
             customers={customers}
             payments={customerPayments}
+            sales={sales}
+            onOpenSaleInvoice={openSaleInvoice}
+            onCollectUnlinkedSale={openSettleSale}
             onNotify={notify}
           />
         ) : null}
@@ -627,6 +725,9 @@ export function App() {
             tenantId={tenant.tenantId}
             suppliers={suppliers}
             payments={supplierPayments}
+            purchases={purchases}
+            onOpenPurchaseInvoice={openPurchaseInvoice}
+            onPayUnlinkedPurchase={openSettlePurchase}
             onNotify={notify}
           />
         ) : null}
@@ -648,6 +749,10 @@ export function App() {
             products={products}
             sales={sales}
             purchases={purchases}
+            onOpenSaleInvoice={openSaleInvoice}
+            onOpenPurchaseInvoice={openPurchaseInvoice}
+            onCollectSaleDue={openSettleSale}
+            onPayPurchaseUdhar={openSettlePurchase}
           />
         ) : null}
 
@@ -669,6 +774,175 @@ export function App() {
           />
         ) : null}
       </SidebarLayout>
+
+      <TaxInvoiceModal
+        invoice={activeInvoice}
+        onClose={() => setActiveInvoice(null)}
+        onNotify={notify}
+        onSettleInvoice={(inv) => {
+          setSettleTarget({
+            kind: inv.kind,
+            docId: inv.docId,
+            invoiceNumber: inv.invoiceNumber,
+            partyId: inv.partyId,
+            partyName: inv.partyName,
+            outstanding: inv.outstanding,
+            totalAmount: inv.totalAmount,
+          });
+          setSettleAmount(String(inv.outstanding));
+          setSettleMethod(inv.kind === 'SALE' ? 'Cash' : 'Bank Transfer');
+          setSettleRef(inv.invoiceNumber);
+        }}
+      />
+
+      <Modal
+        open={Boolean(settleTarget)}
+        onClose={() => setSettleTarget(null)}
+        title={
+          settleTarget?.kind === 'SALE'
+            ? `Collect Due • ${settleTarget?.invoiceNumber || ''}`
+            : `Pay Udhar • ${settleTarget?.invoiceNumber || ''}`
+        }
+        subtitle={`${settleTarget?.partyName || ''} • Outstanding ${formatINR(settleTarget?.outstanding || 0)}`}
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!settleTarget || settling) return;
+            const amt = Number(settleAmount) || 0;
+            if (amt <= 0) return;
+            setSettling(true);
+            try {
+              if (settleTarget.kind === 'SALE') {
+                await recordCustomerPaymentTx({
+                  tenantId: tenant.tenantId,
+                  customerId: settleTarget.partyId || undefined,
+                  customerName: settleTarget.partyName,
+                  saleId: settleTarget.docId,
+                  amount: amt,
+                  paymentMethod: settleMethod,
+                  reference: settleRef,
+                });
+              } else {
+                await recordSupplierPaymentTx({
+                  tenantId: tenant.tenantId,
+                  supplierId: settleTarget.partyId || undefined,
+                  supplierName: settleTarget.partyName,
+                  purchaseId: settleTarget.docId,
+                  amount: amt,
+                  paymentMethod: settleMethod,
+                  reference: settleRef,
+                });
+              }
+
+              setActiveInvoice((cur) => {
+                if (!cur || cur.docId !== settleTarget.docId) return cur;
+                const applied = Math.min(cur.outstanding, amt);
+                const newPaid = Math.min(cur.totalAmount, cur.amountPaid + applied);
+                const newOut = Math.max(0, cur.totalAmount - newPaid);
+                const nextStatus: 'PAID' | 'PARTIAL' | 'UNPAID' =
+                  newOut <= 0.01 ? 'PAID' : newPaid > 0.01 ? 'PARTIAL' : 'UNPAID';
+                return {
+                  ...cur,
+                  amountPaid: newPaid,
+                  outstanding: newOut,
+                  paymentStatus: nextStatus,
+                  upiPayableAmount: newOut > 0.01 ? newOut : cur.totalAmount,
+                  copyLabel:
+                    cur.kind === 'PURCHASE'
+                      ? nextStatus === 'PAID'
+                        ? 'PAID PURCHASE BILL'
+                        : nextStatus === 'PARTIAL'
+                          ? 'PARTIAL UDHAR BILL'
+                          : 'CREDIT / UDHAR BILL'
+                      : cur.copyLabel,
+                };
+              });
+
+              notify(
+                settleTarget.kind === 'SALE'
+                  ? `Collected ${formatINR(amt)} for ${settleTarget.invoiceNumber}`
+                  : `Paid ${formatINR(amt)} for ${settleTarget.invoiceNumber}`,
+              );
+              setSettleTarget(null);
+            } catch (err) {
+              notify(friendlyErrorMessage(err, 'Failed to record payment.'), true);
+            } finally {
+              setSettling(false);
+            }
+          }}
+          className="space-y-3"
+        >
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label className={`${labelClass} mb-0`}>Amount (₹) *</label>
+              <div className="flex gap-1">
+                <button
+                  type="button"
+                  onClick={() => setSettleAmount(String(settleTarget?.outstanding || 0))}
+                  className="rounded-md border border-mineral-outline bg-mineral-well px-2 py-0.5 text-[10px] font-bold text-mineral-ink hover:border-mineral-primary"
+                >
+                  Full Due
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSettleAmount(String(Math.max(1, Math.round(((settleTarget?.outstanding || 0) / 2) * 100) / 100)))
+                  }
+                  className="rounded-md border border-mineral-outline bg-mineral-well px-2 py-0.5 text-[10px] font-bold text-mineral-ink hover:border-mineral-primary"
+                >
+                  Half
+                </button>
+              </div>
+            </div>
+            <input
+              type="number"
+              step="0.01"
+              min="0.01"
+              required
+              value={settleAmount}
+              onChange={(e) => setSettleAmount(e.target.value)}
+              className={inputClass}
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className={labelClass}>Method</label>
+              <select value={settleMethod} onChange={(e) => setSettleMethod(e.target.value)} className={inputClass}>
+                {settleTarget?.kind === 'SALE' ? (
+                  <>
+                    <option>Cash</option>
+                    <option>UPI</option>
+                    <option>Card</option>
+                  </>
+                ) : (
+                  <>
+                    <option>Bank Transfer</option>
+                    <option>UPI</option>
+                    <option>Cash</option>
+                    <option>Cheque</option>
+                  </>
+                )}
+              </select>
+            </div>
+            <div>
+              <label className={labelClass}>Reference / UTR</label>
+              <input value={settleRef} onChange={(e) => setSettleRef(e.target.value)} placeholder="Optional" className={inputClass} />
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setSettleTarget(null)} className={secondaryBtnClass}>
+              Cancel
+            </button>
+            <button type="submit" disabled={settling} className={primaryBtnClass}>
+              {settling ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+              {settleTarget?.kind === 'SALE' ? 'Confirm Collection' : 'Confirm Payout'}
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       <ToastBanner error={toast.error} success={toast.success} onDismiss={() => setToast({})} />
       <ImageLightbox src={zoomSrc} onClose={() => setZoomSrc(null)} />

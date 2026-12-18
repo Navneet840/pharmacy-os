@@ -1,5 +1,5 @@
-import React from 'react';
-import { X, AlertCircle, CheckCircle2, ZoomIn } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { X, AlertCircle, CheckCircle2, ZoomIn, Minus, Plus } from 'lucide-react';
 import { safeImageDataUrl } from '../lib/security';
 
 export const MineralCard: React.FC<{
@@ -85,6 +85,136 @@ export const StatusBadge: React.FC<{
     >
       {label}
     </span>
+  );
+};
+
+export const QtyStepperInput: React.FC<{
+  value: number;
+  onChange: (next: number) => void;
+  min?: number;
+  max?: number;
+  onBelowMin?: () => void;
+  allowNegative?: boolean;
+  compact?: boolean;
+  inputClassName?: string;
+  ariaLabel?: string;
+}> = ({
+  value,
+  onChange,
+  min = 1,
+  max,
+  onBelowMin,
+  allowNegative = false,
+  compact = false,
+  inputClassName = '',
+  ariaLabel = 'Quantity',
+}) => {
+  const [draft, setDraft] = useState(String(value));
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setDraft(String(value));
+    }
+  }, [value, focused]);
+
+  const clampVal = (n: number) => {
+    let v = Math.trunc(n);
+    if (!allowNegative) v = Math.max(min, v);
+    else if (min !== undefined) v = Math.max(min, v);
+    if (max !== undefined) v = Math.min(max, v);
+    return v;
+  };
+
+  const handleDecrement = () => {
+    if (onBelowMin && value <= min) {
+      onBelowMin();
+      return;
+    }
+    const next = clampVal(value - 1);
+    setDraft(String(next));
+    onChange(next);
+  };
+
+  const handleIncrement = () => {
+    const next = clampVal(value + 1);
+    setDraft(String(next));
+    onChange(next);
+  };
+
+  const btnSize = compact ? 'h-7 w-7' : 'h-9 w-8';
+
+  return (
+    <div className="inline-flex items-center gap-1">
+      <button
+        type="button"
+        onClick={handleDecrement}
+        aria-label={`Decrease ${ariaLabel}`}
+        className={`flex ${btnSize} shrink-0 items-center justify-center rounded-lg border border-mineral-outline bg-white text-mineral-ink transition hover:bg-mineral-well active:scale-95`}
+      >
+        <Minus className="h-3.5 w-3.5" />
+      </button>
+      <input
+        type="text"
+        inputMode={allowNegative ? 'text' : 'numeric'}
+        aria-label={ariaLabel}
+        value={draft}
+        onFocus={(e) => {
+          setFocused(true);
+          e.currentTarget.select();
+        }}
+        onChange={(e) => {
+          const raw = e.target.value;
+          const pattern = allowNegative ? /^-?\d*$/ : /^\d*$/;
+          if (!pattern.test(raw)) return;
+          setDraft(raw);
+          if (raw === '' || raw === '-') return;
+          const parsed = parseInt(raw, 10);
+          if (!Number.isFinite(parsed)) return;
+          if (max !== undefined && parsed > max) {
+            setDraft(String(max));
+            onChange(max);
+            return;
+          }
+          if (allowNegative || parsed >= min) {
+            onChange(max !== undefined ? Math.min(max, parsed) : parsed);
+          }
+        }}
+        onBlur={() => {
+          setFocused(false);
+          if (draft === '' || draft === '-') {
+            const fallback = allowNegative ? 0 : min;
+            setDraft(String(fallback));
+            onChange(fallback);
+            return;
+          }
+          const parsed = parseInt(draft, 10);
+          if (!Number.isFinite(parsed)) {
+            const fallback = allowNegative ? 0 : min;
+            setDraft(String(fallback));
+            onChange(fallback);
+            return;
+          }
+          const clamped = clampVal(parsed);
+          setDraft(String(clamped));
+          onChange(clamped);
+        }}
+        className={
+          inputClassName ||
+          `rounded-lg border border-mineral-outline bg-white text-center font-bold tabular-nums text-mineral-ink focus:border-mineral-primary focus:outline-none focus:ring-2 focus:ring-mineral-primary/20 ${
+            compact ? 'w-12 py-1 text-xs' : 'w-16 py-2 text-sm'
+          }`
+        }
+      />
+      <button
+        type="button"
+        onClick={handleIncrement}
+        aria-label={`Increase ${ariaLabel}`}
+        className={`flex ${btnSize} shrink-0 items-center justify-center rounded-lg border border-mineral-outline bg-white text-mineral-ink transition hover:bg-mineral-well active:scale-95`}
+      >
+        <Plus className="h-3.5 w-3.5" />
+      </button>
+    </div>
   );
 };
 

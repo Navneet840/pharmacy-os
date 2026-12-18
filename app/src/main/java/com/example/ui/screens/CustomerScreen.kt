@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -71,19 +72,24 @@ fun CustomerScreen(
     sales: List<Sale>,
     customerPayments: List<CustomerPayment>,
     mutationState: MutationState,
-    onAddCustomer: (name: String, phone: String, email: String, address: String, onSuccess: () -> Unit) -> Unit,
-    onRecordPayment: (customerId: String, customerName: String, amount: Double, paymentMethod: String, reference: String, onSuccess: () -> Unit) -> Unit,
+    onAddCustomer: (name: String, phone: String, email: String, address: String, contactPerson: String, gstin: String, drugLicenseNumber: String, placeOfSupply: String, onSuccess: () -> Unit) -> Unit,
+    onUpdateCustomer: (customerId: String, name: String, phone: String, email: String, address: String, contactPerson: String, gstin: String, drugLicenseNumber: String, placeOfSupply: String, onSuccess: () -> Unit) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
+    onRecordPayment: (customerId: String, customerName: String, saleId: String?, amount: Double, paymentMethod: String, reference: String, onSuccess: () -> Unit) -> Unit,
     onNavigateBack: (() -> Unit)? = null,
     onClearMutationState: () -> Unit,
     isExporting: Boolean = false,
-    onExport: (ExportScope, ExportStatusFilter, ExportFormatChoice, String?, String?, (Result<List<ExportFileRecord>>) -> Unit) -> Unit = { _, _, _, _, _, _ -> }
+    onExport: (ExportScope, ExportStatusFilter, ExportFormatChoice, String?, String?, (Result<List<ExportFileRecord>>) -> Unit) -> Unit = { _, _, _, _, _, _ -> },
+    onOpenSaleInvoice: (Sale) -> Unit = {},
+    onCollectUnlinkedSale: (Sale) -> Unit = {}
 ) {
     // 0: Pending Dues, 1: All Customers, 2: Receipts
     var selectedTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedCustomerId by remember { mutableStateOf<String?>(null) }
     var showAddCustomerDialog by remember { mutableStateOf(false) }
+    var editingCustomer by remember { mutableStateOf<Customer?>(null) }
     var showPaymentDialogForCustomerId by remember { mutableStateOf<String?>(null) }
+    var paymentTargetSale by remember { mutableStateOf<Sale?>(null) }
     var settlementToast by remember { mutableStateOf<CustomerSettlementToast?>(null) }
     var exportSheetTarget by remember { mutableStateOf<Pair<String?, String?>?>(null) }
     var showExportSheet by remember { mutableStateOf(false) }
@@ -109,6 +115,14 @@ fun CustomerScreen(
     }
 
     val totalDues = remember(customers) { customers.sumOf { if (it.balance >= 0.01) it.balance else 0.0 } }
+    val unlinkedDueSales = remember(sales, customers) {
+        val knownCustomerIds = customers.map { it.id }.toSet()
+        sales.filter { s ->
+            val due = (s.totalAmount - s.amountPaid).coerceAtLeast(0.0)
+            val hasLinkedCustomer = s.customerId.isNotBlank() && s.customerId in knownCustomerIds
+            !hasLinkedCustomer && due >= 0.01 && s.status != "RETURNED"
+        }.sortedByDescending { it.timestamp }
+    }
     val animatedTotalDues by animateFloatAsState(
         targetValue = totalDues.toFloat(),
         animationSpec = tween(durationMillis = 450, easing = FastOutSlowInEasing),
@@ -320,6 +334,76 @@ fun CustomerScreen(
                         )
                     }
 
+                    if (selectedTab == 0 && unlinkedDueSales.isNotEmpty() && searchQuery.isBlank()) {
+                        item(key = "unlinked_due_sales") {
+                            val dateFmtUnlinked = remember { SimpleDateFormat("dd MMM", Locale.getDefault()) }
+                            PharmacyWellCard(
+                                containerColor = WarningBg,
+                                borderColor = Warning.copy(alpha = 0.4f)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "Unlinked Credit Bills (${unlinkedDueSales.size})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = Warning
+                                    )
+                                    unlinkedDueSales.take(5).forEach { s ->
+                                        val dueAmt = (s.totalAmount - s.amountPaid).coerceAtLeast(0.0)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                                Text(
+                                                    text = "${s.invoiceNumber} · ${s.customerName.ifBlank { "Walk-in Customer" }}",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = OnBackground,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${dateFmtUnlinked.format(Date(s.timestamp))} · Due ₹${"%,.2f".format(dueAmt)}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Error
+                                                )
+                                            }
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                FilledTonalButton(
+                                                    onClick = {
+                                                        FeedbackEngine.tap()
+                                                        onCollectUnlinkedSale(s)
+                                                    },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                    modifier = Modifier
+                                                        .defaultMinSize(minHeight = 48.dp)
+                                                        .testTag("customer_unlinked_collect_btn_${s.id}")
+                                                ) {
+                                                    Text("Collect", style = MaterialTheme.typography.labelMedium)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        FeedbackEngine.tap()
+                                                        onOpenSaleInvoice(s)
+                                                    },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                                ) {
+                                                    Text("Invoice", style = MaterialTheme.typography.labelMedium)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     if (filteredCustomers.isEmpty()) {
                         item(key = "empty_state") {
                             val isAllSettledInPending = customers.isNotEmpty() && selectedTab == 0 && searchQuery.isBlank()
@@ -388,6 +472,19 @@ fun CustomerScreen(
                                             style = MaterialTheme.typography.bodySmall,
                                             color = OnSurfaceVariant
                                         )
+                                        val metaLine = listOfNotNull(
+                                            cust.drugLicenseNumber.takeIf { it.isNotBlank() }?.let { "DL: $it" },
+                                            cust.gstin.takeIf { it.isNotBlank() }?.let { "GST: $it" }
+                                        ).joinToString(" · ")
+                                        if (metaLine.isNotBlank()) {
+                                            Text(
+                                                text = metaLine,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                         if (cust.address.isNotBlank()) {
                                             Text(
                                                 text = cust.address,
@@ -503,13 +600,36 @@ fun CustomerScreen(
     // Live Customer Ledger Detail Sheet
     selectedCustomer?.let { cust ->
         val hasDue = cust.balance >= 0.01
-        val custSales = remember(sales, cust.id) { sales.filter { it.customerId == cust.id } }
-        val custPays = remember(customerPayments, cust.id) { customerPayments.filter { it.customerId == cust.id } }
+        val custSales = remember(sales, cust.id, cust.name) {
+            sales.filter {
+                it.customerId == cust.id ||
+                    (it.customerId.isBlank() && it.customerName.equals(cust.name, ignoreCase = true))
+            }.sortedByDescending { it.timestamp }
+        }
+        val custPays = remember(customerPayments, cust.id, cust.name) {
+            customerPayments.filter {
+                it.customerId == cust.id ||
+                    (it.customerId.isBlank() && it.customerName.equals(cust.name, ignoreCase = true))
+            }.sortedByDescending { it.timestamp }
+        }
+        val dateFmt = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
 
         MinimalBottomSheet(
             title = cust.name,
             subtitle = cust.phone.ifEmpty { "No phone number" },
             onDismiss = { selectedCustomerId = null },
+            headerTrailing = {
+                TextButton(
+                    onClick = {
+                        FeedbackEngine.tap()
+                        selectedCustomerId = null
+                        editingCustomer = cust
+                    },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("edit_customer_btn")
+                ) {
+                    Text("Edit", style = MaterialTheme.typography.labelLarge, color = Primary)
+                }
+            },
             footer = {
                 if (hasDue) {
                     MinimalActionRow(
@@ -517,6 +637,7 @@ fun CustomerScreen(
                         onPrimary = {
                             FeedbackEngine.tap()
                             selectedCustomerId = null
+                            paymentTargetSale = null
                             showPaymentDialogForCustomerId = cust.id
                         },
                         secondaryLabel = "Close",
@@ -532,13 +653,25 @@ fun CustomerScreen(
                 }
             }
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (cust.contactPerson.isNotBlank()) {
+                    Text("Contact: ${cust.contactPerson}", style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
+                }
                 if (cust.address.isNotBlank()) {
-                    Text(
-                        cust.address,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = OnSurfaceVariant
-                    )
+                    Text(cust.address, style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
+                }
+                if (cust.drugLicenseNumber.isNotBlank() || cust.gstin.isNotBlank() || cust.placeOfSupply.isNotBlank()) {
+                    val badges = listOfNotNull(
+                        cust.drugLicenseNumber.takeIf { it.isNotBlank() }?.let { "DL No: $it" },
+                        cust.gstin.takeIf { it.isNotBlank() }?.let { "GSTIN: $it" },
+                        cust.placeOfSupply.takeIf { it.isNotBlank() }?.let { "Place: $it" }
+                    ).joinToString(" · ")
+                    Text(badges, style = MaterialTheme.typography.labelSmall, color = Primary)
                 }
                 PharmacyWellCard(
                     containerColor = if (hasDue) ErrorBg else SuccessBg,
@@ -552,18 +685,77 @@ fun CustomerScreen(
                     )
                 }
                 HorizontalDivider(color = OutlineSubtle)
-                Text("Recent Bills (${custSales.size})", style = MaterialTheme.typography.labelMedium, color = OnSurfaceVariant)
+                Text("Bills & Invoices (${custSales.size})", style = MaterialTheme.typography.labelMedium, color = OnSurfaceVariant)
                 if (custSales.isEmpty()) {
                     Text("No invoices yet", style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
                 } else {
-                    custSales.take(3).forEach { s ->
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(s.invoiceNumber, style = MaterialTheme.typography.bodySmall)
-                            Text(
-                                "₹${"%,.2f".format(s.totalAmount)} (${s.paymentMethod})",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                    custSales.forEach { s ->
+                        val billDue = (s.totalAmount - s.amountPaid).coerceAtLeast(0.0)
+                        Surface(
+                            onClick = {
+                                FeedbackEngine.tap()
+                                selectedCustomerId = null
+                                onOpenSaleInvoice(s)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = SurfaceWell,
+                            border = BorderStroke(1.dp, OutlineSubtle),
+                            modifier = Modifier.fillMaxWidth().testTag("customer_sale_row_${s.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(s.invoiceNumber, style = MaterialTheme.typography.titleSmall, color = OnBackground)
+                                    Text(
+                                        "${dateFmt.format(Date(s.timestamp))} · ${s.paymentMethod}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = OnSurfaceVariant
+                                    )
+                                    Text(
+                                        if (billDue > 0.01) "₹${"%,.2f".format(s.totalAmount)} · Due ₹${"%,.0f".format(billDue)}"
+                                        else "₹${"%,.2f".format(s.totalAmount)} · Paid",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (billDue > 0.01) Error else Success,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    if (billDue > 0.01) {
+                                        FilledTonalButton(
+                                            onClick = {
+                                                FeedbackEngine.tap()
+                                                selectedCustomerId = null
+                                                paymentTargetSale = s
+                                                showPaymentDialogForCustomerId = cust.id
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .testTag("customer_bill_collect_btn_${s.id}")
+                                        ) {
+                                            Text("Collect", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            FeedbackEngine.tap()
+                                            selectedCustomerId = null
+                                            onOpenSaleInvoice(s)
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("customer_bill_invoice_btn_${s.id}")
+                                    ) {
+                                        Icon(Icons.Outlined.Description, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Invoice", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -572,9 +764,9 @@ fun CustomerScreen(
                 if (custPays.isEmpty()) {
                     Text("No payments recorded", style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
                 } else {
-                    custPays.take(3).forEach { p ->
+                    custPays.take(5).forEach { p ->
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(p.paymentMethod, style = MaterialTheme.typography.bodySmall)
+                            Text("${p.paymentMethod} · ${dateFmt.format(Date(p.timestamp))}", style = MaterialTheme.typography.bodySmall)
                             Text(
                                 "₹${"%,.2f".format(p.amount)}",
                                 style = MaterialTheme.typography.bodySmall,
@@ -624,54 +816,90 @@ fun CustomerScreen(
         )
     }
 
-    // Add Customer Sheet
-    if (showAddCustomerDialog) {
-        var cName by remember { mutableStateOf("") }
-        var cPhone by remember { mutableStateOf("") }
-        var cEmail by remember { mutableStateOf("") }
-        var cAddress by remember { mutableStateOf("") }
+    // Add / Edit Customer Sheet
+    if (showAddCustomerDialog || editingCustomer != null) {
+        val editing = editingCustomer
+        var cName by remember(editing?.id, showAddCustomerDialog) { mutableStateOf(editing?.name ?: "") }
+        var cContact by remember(editing?.id, showAddCustomerDialog) { mutableStateOf(editing?.contactPerson ?: "") }
+        var cPhone by remember(editing?.id, showAddCustomerDialog) { mutableStateOf(editing?.phone ?: "") }
+        var cEmail by remember(editing?.id, showAddCustomerDialog) { mutableStateOf(editing?.email ?: "") }
+        var cAddress by remember(editing?.id, showAddCustomerDialog) { mutableStateOf(editing?.address ?: "") }
+        var cGstin by remember(editing?.id, showAddCustomerDialog) { mutableStateOf(editing?.gstin ?: "") }
+        var cDlNo by remember(editing?.id, showAddCustomerDialog) { mutableStateOf(editing?.drugLicenseNumber ?: "") }
+        var cPlace by remember(editing?.id, showAddCustomerDialog) { mutableStateOf(editing?.placeOfSupply ?: "") }
+
+        val dismissForm = {
+            showAddCustomerDialog = false
+            editingCustomer = null
+        }
 
         MinimalBottomSheet(
-            title = "Add Customer",
-            onDismiss = { showAddCustomerDialog = false },
+            title = if (editing == null) "Add Customer" else "Edit Customer",
+            onDismiss = dismissForm,
             footer = {
                 MinimalActionRow(
-                    primaryLabel = "Save",
+                    primaryLabel = if (editing == null) "Save" else "Update",
                     primaryEnabled = cName.isNotBlank() && !mutationState.isLoading,
                     primaryLoading = mutationState.isLoading,
                     onPrimary = {
                         if (cName.isNotBlank()) {
-                            onAddCustomer(cName.trim(), cPhone.trim(), cEmail.trim(), cAddress.trim()) {
-                                FeedbackEngine.itemAdded()
-                                showAddCustomerDialog = false
-                                selectedTab = 1
+                            if (editing == null) {
+                                onAddCustomer(
+                                    cName.trim(), cPhone.trim(), cEmail.trim(), cAddress.trim(),
+                                    cContact.trim(), cGstin.trim(), cDlNo.trim(), cPlace.trim()
+                                ) {
+                                    FeedbackEngine.itemAdded()
+                                    showAddCustomerDialog = false
+                                    selectedTab = 1
+                                }
+                            } else {
+                                onUpdateCustomer(
+                                    editing.id, cName.trim(), cPhone.trim(), cEmail.trim(), cAddress.trim(),
+                                    cContact.trim(), cGstin.trim(), cDlNo.trim(), cPlace.trim()
+                                ) {
+                                    FeedbackEngine.itemAdded()
+                                    editingCustomer = null
+                                }
                             }
                         } else {
                             FeedbackEngine.error()
                         }
                     },
-                    onSecondary = { showAddCustomerDialog = false }
+                    onSecondary = dismissForm
                 )
             }
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 OutlinedTextField(
                     value = cName,
                     onValueChange = { cName = it },
-                    label = { Text("Customer Name *") },
+                    label = { Text("Customer / Shop Name *") },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
-                    value = cPhone,
-                    onValueChange = { cPhone = it },
-                    label = { Text("Phone Number") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = cContact,
+                        onValueChange = { cContact = it },
+                        label = { Text("Contact Person") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = cPhone,
+                        onValueChange = { cPhone = it },
+                        label = { Text("Phone Number") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
                 OutlinedTextField(
                     value = cAddress,
                     onValueChange = { cAddress = it },
@@ -680,13 +908,52 @@ fun CustomerScreen(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = cGstin,
+                        onValueChange = { cGstin = it },
+                        label = { Text("GSTIN (Optional)") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = cDlNo,
+                        onValueChange = { cDlNo = it },
+                        label = { Text("Drug Licence No.") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).testTag("customer_dl_no_input")
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = cPlace,
+                        onValueChange = { cPlace = it },
+                        label = { Text("Place of Supply") },
+                        placeholder = { Text("Maharashtra (27)") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = cEmail,
+                        onValueChange = { cEmail = it },
+                        label = { Text("Email (Optional)") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
     }
 
     // Record Payment Sheet
     paymentTargetCustomer?.let { cust ->
-        var payAmount by remember(cust.id) { mutableStateOf("%.2f".format(Locale.US, cust.balance)) }
+        val targetSale = paymentTargetSale
+        val targetDue = targetSale?.let { (it.totalAmount - it.amountPaid).coerceAtLeast(0.0) } ?: cust.balance
+        var payAmount by remember(cust.id, targetSale?.id) { mutableStateOf("%.2f".format(Locale.US, targetDue)) }
         var payMode by remember { mutableStateOf("Cash") }
         var payRef by remember { mutableStateOf("") }
 
@@ -696,8 +963,11 @@ fun CustomerScreen(
 
         MinimalBottomSheet(
             title = "Collect Payment",
-            subtitle = cust.name,
-            onDismiss = { showPaymentDialogForCustomerId = null },
+            subtitle = if (targetSale != null) "${cust.name} · ${targetSale.invoiceNumber}" else cust.name,
+            onDismiss = {
+                showPaymentDialogForCustomerId = null
+                paymentTargetSale = null
+            },
             footer = {
                 MinimalActionRow(
                     primaryLabel = if (willSettle) "Settle Due" else "Record Payment",
@@ -708,9 +978,10 @@ fun CustomerScreen(
                         if (amount > 0) {
                             val paidName = cust.name
                             val rem = (cust.balance - amount).coerceAtLeast(0.0)
-                            onRecordPayment(cust.id, cust.name, amount, payMode, payRef) {
+                            onRecordPayment(cust.id, cust.name, targetSale?.id, amount, payMode, payRef) {
                                 FeedbackEngine.paymentSuccess()
                                 showPaymentDialogForCustomerId = null
+                                paymentTargetSale = null
                                 settlementToast = CustomerSettlementToast(
                                     customerName = paidName,
                                     paidAmount = amount,
@@ -721,7 +992,10 @@ fun CustomerScreen(
                             FeedbackEngine.error()
                         }
                     },
-                    onSecondary = { showPaymentDialogForCustomerId = null }
+                    onSecondary = {
+                        showPaymentDialogForCustomerId = null
+                        paymentTargetSale = null
+                    }
                 )
             }
         ) {
@@ -731,7 +1005,11 @@ fun CustomerScreen(
                     borderColor = Error.copy(alpha = 0.35f)
                 ) {
                     Text(
-                        text = "Pending Due: ₹${"%,.2f".format(cust.balance)}",
+                        text = if (targetSale != null) {
+                            "Bill Due: ₹${"%,.2f".format(targetDue)} (Khata Total: ₹${"%,.2f".format(cust.balance)})"
+                        } else {
+                            "Pending Due: ₹${"%,.2f".format(cust.balance)}"
+                        },
                         style = MaterialTheme.typography.titleSmall,
                         color = Error,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
@@ -745,12 +1023,21 @@ fun CustomerScreen(
                     SuggestionChip(
                         onClick = {
                             FeedbackEngine.tick()
-                            payAmount = "%.2f".format(Locale.US, cust.balance)
+                            payAmount = "%.2f".format(Locale.US, targetDue)
                         },
-                        label = { Text("Full ₹${"%,.0f".format(cust.balance)}") }
+                        label = { Text(if (targetSale != null) "Bill ₹${"%,.0f".format(targetDue)}" else "Full ₹${"%,.0f".format(cust.balance)}") }
                     )
-                    if (cust.balance >= 20.0) {
-                        val half = kotlin.math.round((cust.balance / 2.0) * 100.0) / 100.0
+                    if (targetSale != null && cust.balance > targetDue + 0.01) {
+                        SuggestionChip(
+                            onClick = {
+                                FeedbackEngine.tick()
+                                payAmount = "%.2f".format(Locale.US, cust.balance)
+                            },
+                            label = { Text("All Dues ₹${"%,.0f".format(cust.balance)}") }
+                        )
+                    }
+                    if (targetDue >= 20.0) {
+                        val half = kotlin.math.round((targetDue / 2.0) * 100.0) / 100.0
                         SuggestionChip(
                             onClick = {
                                 FeedbackEngine.tick()

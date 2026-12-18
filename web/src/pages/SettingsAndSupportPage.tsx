@@ -174,88 +174,196 @@ export const SettingsAndSupportPage: React.FC<SettingsAndSupportPageProps> = ({
       </div>
 
       {subTab === 'general' ? (
-        <MineralCard className="p-6 max-w-3xl">
-          <form onSubmit={handleSaveSettings} className="grid sm:grid-cols-2 gap-4">
-            <div>
-              <label className={labelClass}>Store Display Name</label>
-              <input
-                required
-                value={form.storeName}
-                onChange={(e) => setForm({ ...form, storeName: e.target.value })}
-                className={inputClass}
-              />
-            </div>
-            <div>
-              <label className={labelClass}>Legal Business Name</label>
-              <input
-                value={form.legalName}
-                onChange={(e) => setForm({ ...form, legalName: e.target.value })}
-                className={inputClass}
-              />
-            </div>
-            <div>
-              <label className={labelClass}>Phone</label>
-              <input
-                value={form.phone}
-                onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                className={inputClass}
-              />
-            </div>
-            <div>
-              <label className={labelClass}>GSTIN</label>
-              <input
-                value={form.gstin}
-                onChange={(e) => setForm({ ...form, gstin: e.target.value.toUpperCase() })}
-                className={inputClass}
-              />
-            </div>
-            <div className="sm:col-span-2">
-              <label className={labelClass}>Store Address</label>
-              <input
-                value={form.address}
-                onChange={(e) => setForm({ ...form, address: e.target.value })}
-                className={inputClass}
-              />
-            </div>
-            <div>
-              <label className={labelClass}>Invoice Prefix</label>
-              <input
-                value={form.invoicePrefix}
-                onChange={(e) => setForm({ ...form, invoicePrefix: e.target.value.toUpperCase() })}
-                className={inputClass}
-              />
-            </div>
-            <div>
-              <label className={labelClass}>Default GST Rate (%) &amp; Alert Threshold</label>
-              <div className="grid grid-cols-2 gap-2">
+        <MineralCard className="p-6 max-w-4xl">
+          <form onSubmit={handleSaveSettings} className="space-y-6">
+            <div className="grid sm:grid-cols-2 gap-4">
+              <div>
+                <label className={labelClass}>Store Display Name</label>
                 <input
-                  type="number"
-                  step="0.5"
-                  value={form.taxRate}
-                  onChange={(e) => setForm({ ...form, taxRate: Number(e.target.value) || 0 })}
-                  className={inputClass}
-                />
-                <input
-                  type="number"
-                  value={form.lowStockThreshold}
-                  onChange={(e) => setForm({ ...form, lowStockThreshold: Number(e.target.value) || 10 })}
+                  required
+                  value={form.storeName}
+                  onChange={(e) => setForm({ ...form, storeName: e.target.value })}
                   className={inputClass}
                 />
               </div>
+              <div>
+                <label className={labelClass}>Legal Business Name</label>
+                <input
+                  value={form.legalName}
+                  onChange={(e) => setForm({ ...form, legalName: e.target.value })}
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className={labelClass}>Phone</label>
+                <input
+                  value={form.phone}
+                  onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className={labelClass}>Email</label>
+                <input
+                  type="email"
+                  value={form.email}
+                  onChange={(e) => setForm({ ...form, email: e.target.value })}
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className={labelClass}>GSTIN</label>
+                <input
+                  value={form.gstin}
+                  onChange={(e) => setForm({ ...form, gstin: e.target.value.toUpperCase() })}
+                  placeholder="27ABCDE1234F1Z5"
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className={labelClass}>Drug Licence No. (DL No.)</label>
+                <input
+                  value={form.drugLicenseNumber}
+                  onChange={(e) => setForm({ ...form, drugLicenseNumber: e.target.value.toUpperCase() })}
+                  placeholder="e.g. MH-MZ2-123456 / 20B-21B"
+                  className={inputClass}
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className={labelClass}>Store Address</label>
+                <input
+                  value={form.address}
+                  onChange={(e) => setForm({ ...form, address: e.target.value })}
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className={labelClass}>Default Place of Supply</label>
+                <input
+                  value={form.placeOfSupply}
+                  onChange={(e) => setForm({ ...form, placeOfSupply: e.target.value })}
+                  placeholder="e.g. Maharashtra (27)"
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className={labelClass}>Invoice Tagline</label>
+                <input
+                  value={form.tagline}
+                  onChange={(e) => setForm({ ...form, tagline: e.target.value })}
+                  placeholder="A single stop for all your Healthcare needs!"
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className={labelClass}>Invoice Prefix</label>
+                <input
+                  value={form.invoicePrefix}
+                  onChange={(e) => setForm({ ...form, invoicePrefix: e.target.value.toUpperCase() })}
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className={labelClass}>Default GST Rate (%) &amp; Alert Threshold</label>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    step="0.5"
+                    value={form.taxRate}
+                    onChange={(e) => setForm({ ...form, taxRate: Number(e.target.value) || 0 })}
+                    className={inputClass}
+                  />
+                  <input
+                    type="number"
+                    value={form.lowStockThreshold}
+                    onChange={(e) => setForm({ ...form, lowStockThreshold: Number(e.target.value) || 10 })}
+                    className={inputClass}
+                  />
+                </div>
+              </div>
             </div>
-            <div className="sm:col-span-2 flex items-center gap-2 pt-1">
-              <input
-                id="gst-toggle"
-                type="checkbox"
-                checked={form.gstEnabled}
-                onChange={(e) => setForm({ ...form, gstEnabled: e.target.checked })}
-                className="h-4 w-4 accent-mineral-primary"
-              />
-              <label htmlFor="gst-toggle" className="text-sm font-semibold text-mineral-ink">
-                Enable GST tax breakdown by default on POS invoices
-              </label>
+
+            <div className="border-t border-mineral-outline-subtle pt-4 space-y-3">
+              <div>
+                <h3 className="text-sm font-extrabold text-mineral-ink">Bank &amp; UPI QR Details (Shown on Tax Invoices)</h3>
+                <p className="text-xs text-mineral-muted">Add your UPI ID so every invoice automatically prints a scannable &ldquo;Pay using UPI&rdquo; QR code.</p>
+              </div>
+              <div className="grid sm:grid-cols-3 gap-3">
+                <div>
+                  <label className={labelClass}>Bank Name</label>
+                  <input
+                    value={form.bankName}
+                    onChange={(e) => setForm({ ...form, bankName: e.target.value })}
+                    placeholder="e.g. ICICI Bank"
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label className={labelClass}>Branch</label>
+                  <input
+                    value={form.bankBranch}
+                    onChange={(e) => setForm({ ...form, bankBranch: e.target.value })}
+                    placeholder="Branch name"
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label className={labelClass}>IFSC Code</label>
+                  <input
+                    value={form.bankIfsc}
+                    onChange={(e) => setForm({ ...form, bankIfsc: e.target.value.toUpperCase() })}
+                    placeholder="ICIC0000123"
+                    className={inputClass}
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className={labelClass}>Account Number</label>
+                  <input
+                    value={form.bankAccountNumber}
+                    onChange={(e) => setForm({ ...form, bankAccountNumber: e.target.value })}
+                    placeholder="Bank account number"
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label className={labelClass}>UPI ID (for QR)</label>
+                  <input
+                    value={form.upiId}
+                    onChange={(e) => setForm({ ...form, upiId: e.target.value })}
+                    placeholder="pharmacy@upi"
+                    className={inputClass}
+                  />
+                </div>
+              </div>
             </div>
-            <div className="sm:col-span-2 pt-2">
+
+            <div className="border-t border-mineral-outline-subtle pt-4 space-y-3">
+              <div>
+                <label className={labelClass}>Invoice Terms &amp; Conditions</label>
+                <textarea
+                  rows={3}
+                  value={form.invoiceTerms}
+                  onChange={(e) => setForm({ ...form, invoiceTerms: e.target.value })}
+                  placeholder="Enter one term per line..."
+                  className={inputClass}
+                />
+              </div>
+
+              <div className="flex items-center gap-2 pt-1">
+                <input
+                  id="gst-toggle"
+                  type="checkbox"
+                  checked={form.gstEnabled}
+                  onChange={(e) => setForm({ ...form, gstEnabled: e.target.checked })}
+                  className="h-4 w-4 accent-mineral-primary"
+                />
+                <label htmlFor="gst-toggle" className="text-sm font-semibold text-mineral-ink">
+                  Enable GST tax breakdown by default on POS invoices
+                </label>
+              </div>
+            </div>
+
+            <div className="pt-1">
               <button type="submit" disabled={saving} className={primaryBtnClass}>
                 {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
                 Save Settings

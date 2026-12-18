@@ -12,7 +12,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Inventory2
@@ -28,6 +32,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
@@ -49,16 +55,23 @@ import com.example.domain.models.SupportMessage
 import com.example.domain.models.SupportThread
 import com.example.domain.models.Tenant
 import com.example.ui.components.EarlyRenewalBottomSheet
+import com.example.ui.components.MinimalActionRow
+import com.example.ui.components.MinimalBottomSheet
 import com.example.ui.components.MinimalFloatingPill
 import com.example.ui.components.MinimalPillTone
 import com.example.ui.components.MinimalSnackbarHost
 import com.example.ui.components.PharmacyCard
+import com.example.ui.components.PharmacyWellCard
 import com.example.ui.components.StockAlertBanner
 import com.example.ui.components.SubscriptionExpiredScreen
 import com.example.ui.components.SupportChatDialog
+import com.example.ui.components.TaxInvoiceSheet
 import com.example.ui.screens.*
 import com.example.ui.theme.*
 import com.example.util.FeedbackEngine
+import com.example.util.InvoiceDocumentManager
+import com.example.util.InvoiceKind
+import com.example.util.NormalizedInvoice
 import com.example.util.NotificationHelper
 import com.example.viewmodel.AdminViewModel
 import com.example.viewmodel.AuthState
@@ -67,6 +80,17 @@ import com.example.viewmodel.PharmacyViewModel
 import com.example.viewmodel.ProofSubmissionState
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.Locale
+
+private data class InvoiceSettleTarget(
+    val kind: InvoiceKind,
+    val docId: String,
+    val invoiceNumber: String,
+    val partyId: String,
+    val partyName: String,
+    val outstanding: Double
+)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -524,6 +548,10 @@ fun MainAppContent(
 
     val activeAlerts by pharmacyViewModel.activeAlerts.collectAsStateWithLifecycle()
     val latestWarningBanner by pharmacyViewModel.latestWarningBanner.collectAsStateWithLifecycle()
+    var activeInvoice by remember { mutableStateOf<NormalizedInvoice?>(null) }
+    var suspendedInvoice by remember { mutableStateOf<NormalizedInvoice?>(null) }
+    var invoiceSettleTarget by remember { mutableStateOf<InvoiceSettleTarget?>(null) }
+    val uiScope = rememberCoroutineScope()
 
     val context = LocalContext.current
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -687,7 +715,16 @@ fun MainAppContent(
                             onNavigateToReturns = { navController.navigate("returns") },
                             onNavigateToReports = { navController.navigate("reports") },
                             onNavigateToSettings = { navController.navigate("settings") },
-                            onNavigateToAdmin = if (isPlatformAdmin) ({ navController.navigate("admin") }) else null
+                            onNavigateToAdmin = if (isPlatformAdmin) ({ navController.navigate("admin") }) else null,
+                            onOpenSaleInvoice = { sale ->
+                                activeInvoice = InvoiceDocumentManager.normalizeSaleToInvoice(
+                                    sale = sale,
+                                    settings = storeSettings,
+                                    customers = customers,
+                                    products = products,
+                                    batches = batches
+                                )
+                            }
                         )
                     }
 
@@ -698,8 +735,22 @@ fun MainAppContent(
                             customers = customers,
                             storeSettings = storeSettings,
                             mutationState = mutationState,
-                            onSubmitSale = { custId, custName, items, payMethod, amtPaid, taxType, onSuccess ->
-                                pharmacyViewModel.submitSale(custId, custName, items, payMethod, amtPaid, taxType, onSuccess)
+                            onSubmitSale = { custId, custName, items, payMethod, amtPaid, taxType, placeOfSupply, onSuccess ->
+                                pharmacyViewModel.submitSale(custId, custName, items, payMethod, amtPaid, taxType, placeOfSupply, onSuccess)
+                            },
+                            onOpenSaleInvoice = { sale ->
+                                val liveSale = if (sale.id.isBlank()) {
+                                    sales.firstOrNull { it.invoiceNumber == sale.invoiceNumber } ?: sale
+                                } else {
+                                    sales.firstOrNull { it.id == sale.id } ?: sale
+                                }
+                                activeInvoice = InvoiceDocumentManager.normalizeSaleToInvoice(
+                                    sale = liveSale,
+                                    settings = storeSettings,
+                                    customers = customers,
+                                    products = products,
+                                    batches = batches
+                                )
                             },
                             onQuickStockDictionaryMedicine = { name, generic, category, mfg, unit, hsn, gst, batchNum, expMs, cost, mrp, qty, onDone ->
                                 pharmacyViewModel.submitQuickStockFromDictionary(
@@ -731,11 +782,11 @@ fun MainAppContent(
                             suppliers = suppliers,
                             storeSettings = storeSettings,
                             mutationState = mutationState,
-                            onSubmitPurchase = { suppId, suppName, invNum, purDate, items, amtPaid, payMethod, taxType, onSuccess ->
-                                pharmacyViewModel.submitPurchase(suppId, suppName, invNum, purDate, items, amtPaid, payMethod, taxType, onSuccess)
+                            onSubmitPurchase = { suppId, suppName, invNum, purDate, items, amtPaid, payMethod, taxType, placeOfSupply, onSuccess ->
+                                pharmacyViewModel.submitPurchase(suppId, suppName, invNum, purDate, items, amtPaid, payMethod, taxType, placeOfSupply, onSuccess)
                             },
-                            onAddSupplier = { name, phone, email, address, gstin, onSuccess ->
-                                pharmacyViewModel.submitAddSupplier(name, phone, email, address, gstin, onSuccess)
+                            onAddSupplier = { name, phone, email, address, gstin, contactPerson, dlNo, placeOfSupply, onSuccess ->
+                                pharmacyViewModel.submitAddSupplier(name, phone, email, address, gstin, contactPerson, dlNo, placeOfSupply, onSuccess)
                             },
                             onQuickCreateDictionaryProduct = { name, generic, category, mfg, unit, hsn, gst, cost, mrp, onDone ->
                                 pharmacyViewModel.submitCreateProductReturning(
@@ -754,7 +805,26 @@ fun MainAppContent(
                                 )
                             },
                             onNavigateBack = { navController.popBackStack() },
-                            onClearMutationState = { pharmacyViewModel.clearMutationState() }
+                            onClearMutationState = { pharmacyViewModel.clearMutationState() },
+                            onOpenPurchaseInvoice = { purchase ->
+                                activeInvoice = InvoiceDocumentManager.normalizePurchaseToInvoice(
+                                    purchase = purchase,
+                                    settings = storeSettings,
+                                    suppliers = suppliers,
+                                    products = products,
+                                    batches = batches
+                                )
+                            },
+                            onPayPurchase = { pur ->
+                                invoiceSettleTarget = InvoiceSettleTarget(
+                                    kind = InvoiceKind.PURCHASE,
+                                    docId = pur.id,
+                                    invoiceNumber = pur.invoiceNumber,
+                                    partyId = pur.supplierId,
+                                    partyName = pur.supplierName.ifBlank { "General Supplier" },
+                                    outstanding = pur.outstanding
+                                )
+                            }
                         )
                     }
 
@@ -775,8 +845,8 @@ fun MainAppContent(
                             onUpdateProduct = { prodId, name, code, hsn, gen, cat, mfg, unit, cost, mrp, reorder, tax, onSuccess ->
                                 pharmacyViewModel.submitUpdateProduct(prodId, name, code, hsn, gen, cat, mfg, unit, cost, mrp, reorder, tax, onSuccess)
                             },
-                            onAddBatch = { prodId, bNum, expDate, cost, mrp, qty, onSuccess ->
-                                pharmacyViewModel.submitCreateBatch(prodId, bNum, expDate, cost, mrp, qty, onSuccess)
+                            onAddBatch = { prodId, bNum, expDate, cost, mrp, qty, mfgDate, onSuccess ->
+                                pharmacyViewModel.submitCreateBatch(prodId, bNum, expDate, cost, mrp, qty, mfgDate, onSuccess)
                             },
                             onStockAdjustment = { prodId, bId, delta, reason, onSuccess ->
                                 pharmacyViewModel.submitStockAdjustment(prodId, bId, delta, reason, onSuccess)
@@ -801,8 +871,8 @@ fun MainAppContent(
                             onUpdateProduct = { prodId, name, code, hsn, gen, cat, mfg, unit, cost, mrp, reorder, tax, onSuccess ->
                                 pharmacyViewModel.submitUpdateProduct(prodId, name, code, hsn, gen, cat, mfg, unit, cost, mrp, reorder, tax, onSuccess)
                             },
-                            onAddBatch = { prodId, bNum, expDate, cost, mrp, qty, onSuccess ->
-                                pharmacyViewModel.submitCreateBatch(prodId, bNum, expDate, cost, mrp, qty, onSuccess)
+                            onAddBatch = { prodId, bNum, expDate, cost, mrp, qty, mfgDate, onSuccess ->
+                                pharmacyViewModel.submitCreateBatch(prodId, bNum, expDate, cost, mrp, qty, mfgDate, onSuccess)
                             },
                             onStockAdjustment = { prodId, bId, delta, reason, onSuccess ->
                                 pharmacyViewModel.submitStockAdjustment(prodId, bId, delta, reason, onSuccess)
@@ -816,17 +886,48 @@ fun MainAppContent(
                             sales = sales,
                             customerPayments = customerPayments,
                             mutationState = mutationState,
-                            onAddCustomer = { name, phone, email, addr, onSuccess ->
-                                pharmacyViewModel.submitAddCustomer(name, phone, email, addr, onSuccess)
+                            onAddCustomer = { name, phone, email, addr, contactPerson, gstin, dlNo, placeOfSupply, onSuccess ->
+                                pharmacyViewModel.submitAddCustomer(name, phone, email, addr, contactPerson, gstin, dlNo, placeOfSupply, onSuccess)
                             },
-                            onRecordPayment = { custId, custName, amt, mode, ref, onSuccess ->
-                                pharmacyViewModel.submitCustomerPayment(custId, custName, amt, mode, ref, onSuccess)
+                            onUpdateCustomer = { custId, name, phone, email, addr, contactPerson, gstin, dlNo, placeOfSupply, onSuccess ->
+                                pharmacyViewModel.submitUpdateCustomer(custId, name, phone, email, addr, contactPerson, gstin, dlNo, placeOfSupply, onSuccess)
+                            },
+                            onRecordPayment = { custId, custName, saleId, amt, mode, ref, onSuccess ->
+                                pharmacyViewModel.submitCustomerPayment(
+                                    customerId = custId,
+                                    customerName = custName,
+                                    amount = amt,
+                                    paymentMethod = mode,
+                                    reference = ref,
+                                    saleId = saleId,
+                                    onSuccess = onSuccess
+                                )
                             },
                             onNavigateBack = null,
                             onClearMutationState = { pharmacyViewModel.clearMutationState() },
                             isExporting = isExporting,
                             onExport = { scope, status, fmt, targetId, targetName, onComplete ->
                                 pharmacyViewModel.exportLedgers(scope, status, fmt, targetId, targetName, onComplete)
+                            },
+                            onOpenSaleInvoice = { sale ->
+                                activeInvoice = InvoiceDocumentManager.normalizeSaleToInvoice(
+                                    sale = sale,
+                                    settings = storeSettings,
+                                    customers = customers,
+                                    products = products,
+                                    batches = batches
+                                )
+                            },
+                            onCollectUnlinkedSale = { s ->
+                                val due = (s.totalAmount - s.amountPaid).coerceAtLeast(0.0)
+                                invoiceSettleTarget = InvoiceSettleTarget(
+                                    kind = InvoiceKind.SALE,
+                                    docId = s.id,
+                                    invoiceNumber = s.invoiceNumber,
+                                    partyId = s.customerId,
+                                    partyName = s.customerName.ifBlank { "Walk-in Customer" },
+                                    outstanding = due
+                                )
                             }
                         )
                     }
@@ -837,8 +938,11 @@ fun MainAppContent(
                             supplierPayments = supplierPayments,
                             purchases = purchases,
                             mutationState = mutationState,
-                            onAddSupplier = { name, phone, email, addr, gstin, onSuccess ->
-                                pharmacyViewModel.submitAddSupplier(name, phone, email, addr, gstin, onSuccess)
+                            onAddSupplier = { name, phone, email, addr, gstin, contactPerson, dlNo, placeOfSupply, onSuccess ->
+                                pharmacyViewModel.submitAddSupplier(name, phone, email, addr, gstin, contactPerson, dlNo, placeOfSupply, onSuccess)
+                            },
+                            onUpdateSupplier = { suppId, name, phone, email, addr, gstin, contactPerson, dlNo, placeOfSupply, onSuccess ->
+                                pharmacyViewModel.submitUpdateSupplier(suppId, name, phone, email, addr, gstin, contactPerson, dlNo, placeOfSupply, onSuccess)
                             },
                             onRecordSupplierPayment = { suppId, suppName, purId, amt, mode, ref, onSuccess ->
                                 pharmacyViewModel.submitSupplierPayment(suppId, suppName, purId, amt, mode, ref, onSuccess)
@@ -848,6 +952,25 @@ fun MainAppContent(
                             isExporting = isExporting,
                             onExport = { scope, status, fmt, targetId, targetName, onComplete ->
                                 pharmacyViewModel.exportLedgers(scope, status, fmt, targetId, targetName, onComplete)
+                            },
+                            onOpenPurchaseInvoice = { purchase ->
+                                activeInvoice = InvoiceDocumentManager.normalizePurchaseToInvoice(
+                                    purchase = purchase,
+                                    settings = storeSettings,
+                                    suppliers = suppliers,
+                                    products = products,
+                                    batches = batches
+                                )
+                            },
+                            onPayUnlinkedPurchase = { p ->
+                                invoiceSettleTarget = InvoiceSettleTarget(
+                                    kind = InvoiceKind.PURCHASE,
+                                    docId = p.id,
+                                    invoiceNumber = p.invoiceNumber,
+                                    partyId = p.supplierId,
+                                    partyName = p.supplierName.ifBlank { "General Supplier" },
+                                    outstanding = p.outstanding
+                                )
                             }
                         )
                     }
@@ -891,6 +1014,45 @@ fun MainAppContent(
                             },
                             onDeleteExport = { record ->
                                 pharmacyViewModel.deleteExportRecord(record)
+                            },
+                            onOpenSaleInvoice = { sale ->
+                                activeInvoice = InvoiceDocumentManager.normalizeSaleToInvoice(
+                                    sale = sale,
+                                    settings = storeSettings,
+                                    customers = customers,
+                                    products = products,
+                                    batches = batches
+                                )
+                            },
+                            onOpenPurchaseInvoice = { purchase ->
+                                activeInvoice = InvoiceDocumentManager.normalizePurchaseToInvoice(
+                                    purchase = purchase,
+                                    settings = storeSettings,
+                                    suppliers = suppliers,
+                                    products = products,
+                                    batches = batches
+                                )
+                            },
+                            onCollectSaleDue = { s ->
+                                val due = (s.totalAmount - s.amountPaid).coerceAtLeast(0.0)
+                                invoiceSettleTarget = InvoiceSettleTarget(
+                                    kind = InvoiceKind.SALE,
+                                    docId = s.id,
+                                    invoiceNumber = s.invoiceNumber,
+                                    partyId = s.customerId,
+                                    partyName = s.customerName.ifBlank { "Walk-in Customer" },
+                                    outstanding = due
+                                )
+                            },
+                            onPayPurchaseUdhar = { p ->
+                                invoiceSettleTarget = InvoiceSettleTarget(
+                                    kind = InvoiceKind.PURCHASE,
+                                    docId = p.id,
+                                    invoiceNumber = p.invoiceNumber,
+                                    partyId = p.supplierId,
+                                    partyName = p.supplierName.ifBlank { "General Supplier" },
+                                    outstanding = p.outstanding
+                                )
                             }
                         )
                     }
@@ -1045,6 +1207,189 @@ fun MainAppContent(
                     onSendMessage = onSendSupportMessage,
                     onClearError = onClearSupportError
                 )
+            }
+
+            activeInvoice?.let { inv ->
+                TaxInvoiceSheet(
+                    invoice = inv,
+                    onDismiss = { activeInvoice = null },
+                    onSettleInvoice = { settleInv ->
+                        suspendedInvoice = settleInv
+                        activeInvoice = null
+                        invoiceSettleTarget = InvoiceSettleTarget(
+                            kind = settleInv.kind,
+                            docId = settleInv.docId,
+                            invoiceNumber = settleInv.invoiceNumber,
+                            partyId = settleInv.partyId,
+                            partyName = settleInv.partyName,
+                            outstanding = settleInv.outstanding
+                        )
+                    }
+                )
+            }
+
+            invoiceSettleTarget?.let { target ->
+                val isSales = target.kind == InvoiceKind.SALE
+                var payAmount by remember(target.docId, target.invoiceNumber) {
+                    mutableStateOf("%.2f".format(Locale.US, target.outstanding))
+                }
+                var payMode by remember(target.kind) {
+                    mutableStateOf(if (isSales) "Cash" else "Bank Transfer")
+                }
+                var payRef by remember(target.docId, target.invoiceNumber) { mutableStateOf("") }
+
+                val enteredAmount = payAmount.toDoubleOrNull() ?: 0.0
+                val maxPay = target.outstanding.coerceAtLeast(0.0)
+                val projectedRemaining = (maxPay - enteredAmount).coerceAtLeast(0.0)
+                val willSettle = enteredAmount > 0 && projectedRemaining < 0.01
+
+                val dismissSettle: (Boolean) -> Unit = { reopenSuspended ->
+                    invoiceSettleTarget = null
+                    val prev = suspendedInvoice
+                    suspendedInvoice = null
+                    if (reopenSuspended && prev != null) {
+                        activeInvoice = prev
+                    }
+                }
+
+                MinimalBottomSheet(
+                    title = if (isSales) "Collect Customer Due" else "Pay Supplier Udhar",
+                    subtitle = "${target.partyName} · ${target.invoiceNumber}",
+                    onDismiss = { dismissSettle(true) },
+                    footer = {
+                        MinimalActionRow(
+                            primaryLabel = if (willSettle) "Settle Full Due" else "Record Payment",
+                            primaryEnabled = enteredAmount > 0 && !mutationState.isLoading,
+                            primaryLoading = mutationState.isLoading,
+                            onPrimary = {
+                                val amount = payAmount.toDoubleOrNull() ?: 0.0
+                                if (amount <= 0.0) {
+                                    FeedbackEngine.error()
+                                } else {
+                                    val onComplete: () -> Unit = {
+                                        FeedbackEngine.paymentSuccess()
+                                        val prev = suspendedInvoice
+                                        invoiceSettleTarget = null
+                                        suspendedInvoice = null
+                                        if (prev != null) {
+                                            val newPaid = prev.amountPaid + amount
+                                            val newOut = (prev.totalAmount - newPaid).coerceAtLeast(0.0)
+                                            val newStatus = when {
+                                                newOut <= 0.01 -> "PAID"
+                                                newPaid > 0.01 -> "PARTIAL"
+                                                else -> "UNPAID"
+                                            }
+                                            activeInvoice = prev.copy(
+                                                amountPaid = newPaid.coerceAtMost(prev.totalAmount),
+                                                outstanding = newOut,
+                                                paymentStatus = newStatus
+                                            )
+                                        }
+                                        uiScope.launch {
+                                            snackbarHostState.showSnackbar(
+                                                if (isSales) "Collected ₹${"%,.2f".format(amount)} from ${target.partyName}"
+                                                else "Paid ₹${"%,.2f".format(amount)} to ${target.partyName}"
+                                            )
+                                        }
+                                    }
+                                    if (isSales) {
+                                        pharmacyViewModel.submitCustomerPayment(
+                                            customerId = target.partyId,
+                                            customerName = target.partyName,
+                                            amount = amount,
+                                            paymentMethod = payMode,
+                                            reference = payRef,
+                                            onSuccess = onComplete,
+                                            saleId = target.docId.ifBlank { null }
+                                        )
+                                    } else {
+                                        pharmacyViewModel.submitSupplierPayment(
+                                            supplierId = target.partyId,
+                                            supplierName = target.partyName,
+                                            purchaseId = target.docId.ifBlank { null },
+                                            amount = amount,
+                                            paymentMethod = payMode,
+                                            reference = payRef,
+                                            onSuccess = onComplete
+                                        )
+                                    }
+                                }
+                            },
+                            onSecondary = { dismissSettle(true) }
+                        )
+                    }
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        PharmacyWellCard(
+                            containerColor = if (isSales) ErrorBg else WarningBg,
+                            borderColor = (if (isSales) Error else Warning).copy(alpha = 0.35f)
+                        ) {
+                            Text(
+                                text = "${if (isSales) "Bill Due" else "Bill Udhar"}: ₹${"%,.2f".format(target.outstanding)}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = if (isSales) Error else Warning,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            SuggestionChip(
+                                onClick = {
+                                    FeedbackEngine.tick()
+                                    payAmount = "%.2f".format(Locale.US, target.outstanding)
+                                },
+                                label = { Text("Full ₹${"%,.0f".format(target.outstanding)}") }
+                            )
+                            if (target.outstanding >= 20.0) {
+                                val half = kotlin.math.round((target.outstanding / 2.0) * 100.0) / 100.0
+                                SuggestionChip(
+                                    onClick = {
+                                        FeedbackEngine.tick()
+                                        payAmount = "%.2f".format(Locale.US, half)
+                                    },
+                                    label = { Text("Half ₹${"%,.0f".format(half)}") }
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = payAmount,
+                            onValueChange = { payAmount = it },
+                            label = { Text(if (isSales) "Amount Received (₹)" else "Amount Paid (₹)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("invoice_settle_amount_input")
+                        )
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val modes = if (isSales) listOf("Cash", "UPI", "Card") else listOf("Bank Transfer", "UPI", "Cash")
+                            modes.forEach { mode ->
+                                FilterChip(
+                                    selected = payMode == mode,
+                                    onClick = {
+                                        FeedbackEngine.tick()
+                                        payMode = mode
+                                    },
+                                    label = { Text(mode) },
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = payRef,
+                            onValueChange = { payRef = it },
+                            label = { Text(if (isSales) "Reference / UPI ID (Optional)" else "Reference / UTR (Optional)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
             }
         }
     }

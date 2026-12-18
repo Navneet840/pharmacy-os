@@ -32,15 +32,53 @@
 }
 
 /* Thermal & A4 print stylesheet */
+@page {
+  size: A4;
+  margin: 10mm;
+}
+
 @media print {
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  html,
   body {
     background: #FFFFFF !important;
     color: #000000 !important;
+    height: auto !important;
+    overflow: visible !important;
   }
   .no-print {
     display: none !important;
   }
   .print-only {
     display: block !important;
+  }
+  body.printing-tax-invoice #root {
+    display: none !important;
+  }
+  body.printing-tax-invoice .invoice-print-shell {
+    position: static !important;
+    inset: auto !important;
+    background: #FFFFFF !important;
+    backdrop-filter: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+    display: block !important;
+    width: 100% !important;
+  }
+  body.printing-tax-invoice .invoice-print-paper {
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+  tr {
+    break-inside: avoid;
   }
 }

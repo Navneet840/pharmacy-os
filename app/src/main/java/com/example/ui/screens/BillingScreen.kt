@@ -31,6 +31,8 @@ import androidx.compose.ui.unit.sp
 import com.example.domain.models.Batch
 import com.example.domain.models.Customer
 import com.example.domain.models.Product
+import com.example.domain.models.Sale
+import com.example.domain.models.SaleItem
 import com.example.domain.models.StoreSettings
 import com.example.ui.components.MedicineDictionaryPopup
 import com.example.ui.components.MinimalActionRow
@@ -57,10 +59,13 @@ data class CartItem(
     val batch: Batch,
     var quantity: Int,
     var unitPrice: Double,
+    val discountPercent: Double = 0.0,
     val hsnCode: String = product.hsnCode.ifBlank { "3004" },
     val gstRate: Double = product.taxRate
 ) {
-    val subtotal: Double get() = quantity * unitPrice
+    val grossBeforeDiscount: Double get() = GstTaxEngine.cleanMoney(quantity * unitPrice)
+    val discountAmount: Double get() = GstTaxEngine.cleanMoney(grossBeforeDiscount * discountPercent.coerceIn(0.0, 100.0) / 100.0)
+    val subtotal: Double get() = GstTaxEngine.cleanMoney((grossBeforeDiscount - discountAmount).coerceAtLeast(0.0))
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -71,7 +76,8 @@ fun BillingScreen(
     customers: List<Customer>,
     storeSettings: StoreSettings = StoreSettings(),
     mutationState: MutationState,
-    onSubmitSale: (customerId: String?, customerName: String, items: List<Map<String, Any>>, paymentMethod: String, amountPaid: Double, taxType: String, onSuccess: (String) -> Unit) -> Unit,
+    onSubmitSale: (customerId: String?, customerName: String, items: List<Map<String, Any>>, paymentMethod: String, amountPaid: Double, taxType: String, placeOfSupply: String, onSuccess: (String) -> Unit) -> Unit,
+    onOpenSaleInvoice: (Sale) -> Unit = {},
     onQuickStockDictionaryMedicine: ((
         name: String,
         genericName: String,
@@ -98,11 +104,13 @@ fun BillingScreen(
     var selectedBatch by remember { mutableStateOf<Batch?>(null) }
     var itemQuantity by remember { mutableIntStateOf(1) }
     var itemPrice by remember { mutableStateOf("") }
+    var itemDiscountPctText by remember { mutableStateOf("0") }
     var quickAddDictionaryEntry by remember { mutableStateOf<DictionaryMedicine?>(null) }
 
     val cart = remember { mutableStateListOf<CartItem>() }
     var selectedCustomer by remember { mutableStateOf<Customer?>(null) }
     var walkInCustomerName by remember { mutableStateOf("Walk-in Customer") }
+    var placeOfSupplyText by remember(storeSettings.placeOfSupply) { mutableStateOf(storeSettings.placeOfSupply) }
     var selectedPaymentMethod by remember { mutableStateOf("Cash") }
     var gstApplied by remember(storeSettings.gstEnabled) { mutableStateOf(storeSettings.gstEnabled) }
     var selectedTaxType by remember { mutableStateOf(GstTaxType.INTRA_STATE) }
@@ -111,6 +119,7 @@ fun BillingScreen(
     var completedInvoiceNumber by remember { mutableStateOf<String?>(null) }
     var completedGstSummary by remember { mutableStateOf<GstTotalsSummary?>(null) }
     var completedAmountPaid by remember { mutableDoubleStateOf(0.0) }
+    var completedSaleSnapshot by remember { mutableStateOf<Sale?>(null) }
 
     val now = remember { System.currentTimeMillis() }
 
@@ -146,7 +155,13 @@ fun BillingScreen(
         GstTaxEngine.summarizeLines(lines, effectiveTaxType)
     }
     val totalAmount = gstSummary.grossTotal
-    val effectiveAmountPaid = amountPaidText.toDoubleOrNull() ?: totalAmount
+    val effectiveAmountPaid = (
+        if (amountPaidText.isBlank()) {
+            if (selectedPaymentMethod == "Dues") 0.0 else totalAmount
+        } else {
+            amountPaidText.toDoubleOrNull() ?: 0.0
+        }
+    ).coerceIn(0.0, totalAmount)
 
     LaunchedEffect(mutationState.errorMessage) {
         if (mutationState.errorMessage != null) {
@@ -161,6 +176,7 @@ fun BillingScreen(
         val available = batches.filter { it.productId == product.id && it.quantity > 0 && it.expiryDate > now }
         selectedBatch = available.firstOrNull()
         itemPrice = (selectedBatch?.sellingPrice ?: product.sellingPrice).toString()
+        itemDiscountPctText = "0"
         itemQuantity = 1
     }
 
@@ -389,6 +405,34 @@ fun BillingScreen(
 
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedTextField(
+                                            value = itemPrice,
+                                            onValueChange = { itemPrice = it },
+                                            label = { Text("Rate (₹)") },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                            singleLine = true,
+                                            colors = pharmacyTextFieldColors(),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        OutlinedTextField(
+                                            value = itemDiscountPctText,
+                                            onValueChange = { itemDiscountPctText = it },
+                                            label = { Text("Disc %") },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                            singleLine = true,
+                                            colors = pharmacyTextFieldColors(),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.weight(0.75f).testTag("billing_item_discount_input")
+                                        )
+                                    }
+
+                                    Spacer(modifier = Modifier.height(10.dp))
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
@@ -432,6 +476,10 @@ fun BillingScreen(
 
                                         Spacer(modifier = Modifier.width(10.dp))
 
+                                        val discPct = (itemDiscountPctText.toDoubleOrNull() ?: 0.0).coerceIn(0.0, 100.0)
+                                        val unitRate = itemPrice.toDoubleOrNull() ?: 0.0
+                                        val lineNet = (unitRate * itemQuantity) * (1.0 - discPct / 100.0)
+
                                         Button(
                                             onClick = {
                                                 val p = itemPrice.toDoubleOrNull() ?: selectedProduct!!.sellingPrice
@@ -439,7 +487,11 @@ fun BillingScreen(
                                                     val existingIdx = cart.indexOfFirst { it.batch.id == selectedBatch!!.id }
                                                     if (existingIdx >= 0) {
                                                         val existing = cart[existingIdx]
-                                                        cart[existingIdx] = existing.copy(quantity = existing.quantity + itemQuantity)
+                                                        cart[existingIdx] = existing.copy(
+                                                            quantity = existing.quantity + itemQuantity,
+                                                            unitPrice = p,
+                                                            discountPercent = discPct
+                                                        )
                                                     } else {
                                                         val prod = selectedProduct!!
                                                         val resolvedRate = if (prod.taxRate > 0.0 || prod.hsnCode.isNotBlank()) prod.taxRate else storeSettings.taxRate
@@ -449,6 +501,7 @@ fun BillingScreen(
                                                                 batch = selectedBatch!!,
                                                                 quantity = itemQuantity,
                                                                 unitPrice = p,
+                                                                discountPercent = discPct,
                                                                 hsnCode = prod.hsnCode.ifBlank { "3004" },
                                                                 gstRate = resolvedRate
                                                             )
@@ -458,6 +511,7 @@ fun BillingScreen(
                                                     selectedProduct = null
                                                     selectedBatch = null
                                                     searchQuery = ""
+                                                    itemDiscountPctText = "0"
                                                     itemQuantity = 1
                                                 } else {
                                                     FeedbackEngine.error()
@@ -471,7 +525,7 @@ fun BillingScreen(
                                         ) {
                                             Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                                             Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Add · ₹${"%,.0f".format((itemPrice.toDoubleOrNull() ?: 0.0) * itemQuantity)}")
+                                            Text("Add · ₹${"%,.0f".format(lineNet)}")
                                         }
                                     }
                                 }
@@ -561,8 +615,9 @@ fun BillingScreen(
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(item.product.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            val discTag = if (item.discountPercent > 0.0) " · Disc ${"%.1f".format(item.discountPercent)}%" else ""
                                             Text(
-                                                "${item.quantity} × ₹${"%,.2f".format(item.unitPrice)} · ${item.batch.batchNumber}",
+                                                "${item.quantity} × ₹${"%,.2f".format(item.unitPrice)} · ${item.batch.batchNumber}$discTag",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = OnSurfaceVariant
                                             )
@@ -624,12 +679,25 @@ fun BillingScreen(
                                         onClick = {
                                             FeedbackEngine.tick()
                                             selectedCustomer = cust
+                                            placeOfSupplyText = cust.placeOfSupply.ifBlank { storeSettings.placeOfSupply }
                                         },
                                         label = { Text(cust.name) },
                                         shape = RoundedCornerShape(12.dp)
                                     )
                                 }
                             }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = placeOfSupplyText,
+                                onValueChange = { placeOfSupplyText = it },
+                                label = { Text("Place of Supply") },
+                                placeholder = { Text("e.g. Maharashtra (27)") },
+                                singleLine = true,
+                                colors = pharmacyTextFieldColors(),
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp)
+                            )
 
                             if (selectedCustomer == null) {
                                 Spacer(modifier = Modifier.height(8.dp))
@@ -746,9 +814,15 @@ fun BillingScreen(
                                         onClick = {
                                             FeedbackEngine.tick()
                                             selectedPaymentMethod = mode
+                                            if (mode == "Dues") {
+                                                amountPaidText = "0"
+                                            } else if (amountPaidText == "0") {
+                                                amountPaidText = ""
+                                            }
                                         },
                                         label = { Text(mode) },
-                                        shape = RoundedCornerShape(12.dp)
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.testTag("billing_pay_mode_${mode.lowercase()}")
                                     )
                                 }
                             }
@@ -759,13 +833,36 @@ fun BillingScreen(
                                 value = amountPaidText,
                                 onValueChange = { amountPaidText = it },
                                 label = { Text("Amount Paid (₹)") },
-                                placeholder = { Text("Full ₹${"%,.2f".format(totalAmount)}") },
+                                placeholder = {
+                                    Text(
+                                        if (selectedPaymentMethod == "Dues") "0.00 (Full Dues to Khata)"
+                                        else "Full ₹${"%,.2f".format(totalAmount)}"
+                                    )
+                                },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 singleLine = true,
                                 colors = pharmacyTextFieldColors(),
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().testTag("billing_amount_paid_input"),
                                 shape = RoundedCornerShape(12.dp)
                             )
+
+                            val pendingKhataDue = (totalAmount - effectiveAmountPaid).coerceAtLeast(0.0)
+                            if (cart.isNotEmpty() && pendingKhataDue >= 0.01) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                val khataName = selectedCustomer?.name
+                                    ?: walkInCustomerName.ifBlank { "Walk-in Customer" }
+                                PharmacyWellCard(
+                                    containerColor = WarningBg,
+                                    borderColor = Warning.copy(alpha = 0.35f)
+                                ) {
+                                    Text(
+                                        text = "Balance added to $khataName Khata: ₹${"%,.2f".format(pendingKhataDue)}",
+                                        color = Warning,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -803,23 +900,86 @@ fun BillingScreen(
                                         "productId" to it.product.id,
                                         "productName" to it.product.name,
                                         "hsnCode" to it.hsnCode,
+                                        "unit" to it.product.unit.ifBlank { "PCS" },
+                                        "mfgDate" to it.batch.mfgDate,
+                                        "expiryDate" to it.batch.expiryDate,
+                                        "mrp" to (if (it.batch.sellingPrice > 0.0) it.batch.sellingPrice else it.product.sellingPrice),
+                                        "discountPercent" to it.discountPercent,
+                                        "discountAmount" to it.discountAmount,
                                         "gstRate" to if (gstApplied) it.gstRate else 0.0,
                                         "quantity" to it.quantity,
                                         "price" to it.unitPrice
                                     )
                                 }
                                 val custName = selectedCustomer?.name ?: walkInCustomerName.ifEmpty { "Walk-in Customer" }
+                                val saleItemsSnapshot = cart.map { item ->
+                                    val rateUsed = if (gstApplied) item.gstRate else 0.0
+                                    val computed = GstTaxEngine.calculateInclusiveLine(
+                                        grossAmount = item.subtotal,
+                                        gstRate = rateUsed,
+                                        quantity = item.quantity,
+                                        hsnCode = item.hsnCode,
+                                        taxType = effectiveTaxType
+                                    )
+                                    SaleItem(
+                                        batchId = item.batch.id,
+                                        batchNumber = item.batch.batchNumber,
+                                        productId = item.product.id,
+                                        productName = item.product.name,
+                                        hsnCode = item.hsnCode,
+                                        unit = item.product.unit.ifBlank { "PCS" },
+                                        mfgDate = item.batch.mfgDate,
+                                        expiryDate = item.batch.expiryDate,
+                                        mrp = item.batch.sellingPrice.takeIf { m -> m > 0 } ?: item.product.sellingPrice,
+                                        discountPercent = item.discountPercent,
+                                        discountAmount = item.discountAmount,
+                                        gstRate = rateUsed,
+                                        quantity = item.quantity,
+                                        price = item.unitPrice,
+                                        taxableAmount = computed.taxableAmount,
+                                        cgstAmount = computed.cgstAmount,
+                                        sgstAmount = computed.sgstAmount,
+                                        igstAmount = computed.igstAmount,
+                                        taxAmount = computed.taxAmount,
+                                        subtotal = item.subtotal
+                                    )
+                                }
+                                val totalDiscountSnapshot = cart.sumOf { it.discountAmount }
                                 onSubmitSale(
                                     selectedCustomer?.id,
                                     custName,
                                     itemsPayload,
                                     selectedPaymentMethod,
                                     paidSnapshot,
-                                    effectiveTaxType.code
+                                    effectiveTaxType.code,
+                                    placeOfSupplyText.trim()
                                 ) { inv ->
                                     FeedbackEngine.paymentSuccess()
                                     completedGstSummary = summarySnapshot
                                     completedAmountPaid = paidSnapshot
+                                    completedSaleSnapshot = Sale(
+                                        invoiceNumber = inv,
+                                        customerId = selectedCustomer?.id ?: "",
+                                        customerName = custName,
+                                        customerContactPerson = selectedCustomer?.contactPerson ?: "",
+                                        customerPhone = selectedCustomer?.phone ?: "",
+                                        customerAddress = selectedCustomer?.address ?: "",
+                                        customerGstin = selectedCustomer?.gstin ?: "",
+                                        customerDlNo = selectedCustomer?.drugLicenseNumber ?: "",
+                                        placeOfSupply = placeOfSupplyText.trim(),
+                                        items = saleItemsSnapshot,
+                                        taxType = effectiveTaxType.code,
+                                        taxableAmount = summarySnapshot.taxableTotal,
+                                        totalDiscount = totalDiscountSnapshot,
+                                        cgstAmount = summarySnapshot.cgstTotal,
+                                        sgstAmount = summarySnapshot.sgstTotal,
+                                        igstAmount = summarySnapshot.igstTotal,
+                                        totalTax = summarySnapshot.taxTotal,
+                                        totalAmount = summarySnapshot.grossTotal,
+                                        amountPaid = paidSnapshot,
+                                        paymentMethod = selectedPaymentMethod,
+                                        timestamp = System.currentTimeMillis()
+                                    )
                                     completedInvoiceNumber = inv
                                 }
                             }
@@ -867,24 +1027,49 @@ fun BillingScreen(
             onDismiss = {
                 completedInvoiceNumber = null
                 completedGstSummary = null
+                completedSaleSnapshot = null
                 onClearMutationState()
                 cart.clear()
             },
             actions = {
-                MinimalActionRow(
-                    primaryLabel = "New Bill",
-                    onPrimary = resetBill,
-                    secondaryLabel = if (onNavigateBack != null) "Done" else null,
-                    onSecondary = if (onNavigateBack != null) {
-                        {
-                            completedInvoiceNumber = null
-                            completedGstSummary = null
-                            onClearMutationState()
-                            onNavigateBack()
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    completedSaleSnapshot?.let { snap ->
+                        OutlinedButton(
+                            onClick = {
+                                FeedbackEngine.tap()
+                                resetBill()
+                                onOpenSaleInvoice(snap)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("bill_completed_invoice_btn")
+                        ) {
+                            Icon(Icons.Outlined.Description, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("View Tax Invoice (PDF / Share / Print)", style = MaterialTheme.typography.labelLarge)
                         }
-                    } else null,
-                    primaryTestTag = "receipt_new_bill_btn"
-                )
+                    }
+                    MinimalActionRow(
+                        primaryLabel = "New Bill",
+                        onPrimary = {
+                            completedSaleSnapshot = null
+                            resetBill()
+                        },
+                        secondaryLabel = if (onNavigateBack != null) "Done" else null,
+                        onSecondary = if (onNavigateBack != null) {
+                            {
+                                completedInvoiceNumber = null
+                                completedGstSummary = null
+                                completedSaleSnapshot = null
+                                onClearMutationState()
+                                onNavigateBack()
+                            }
+                        } else null,
+                        primaryTestTag = "receipt_new_bill_btn"
+                    )
+                }
             }
         ) {
             PharmacyWellCard {

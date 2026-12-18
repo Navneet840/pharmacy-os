@@ -75,14 +75,23 @@ fun SettingsScreen(
 
     var storeName by remember(storeSettings) { mutableStateOf(storeSettings.storeName) }
     var legalName by remember(storeSettings) { mutableStateOf(storeSettings.legalName) }
+    var tagline by remember(storeSettings) { mutableStateOf(storeSettings.tagline) }
     var phone by remember(storeSettings) { mutableStateOf(storeSettings.phone) }
     var email by remember(storeSettings) { mutableStateOf(storeSettings.email) }
     var address by remember(storeSettings) { mutableStateOf(storeSettings.address) }
     var gstin by remember(storeSettings) { mutableStateOf(storeSettings.gstin) }
+    var drugLicenseNumber by remember(storeSettings) { mutableStateOf(storeSettings.drugLicenseNumber) }
+    var placeOfSupply by remember(storeSettings) { mutableStateOf(storeSettings.placeOfSupply) }
     var invoicePrefix by remember(storeSettings) { mutableStateOf(storeSettings.invoicePrefix) }
     var taxRate by remember(storeSettings) { mutableStateOf(storeSettings.taxRate.toString()) }
     var lowStockThreshold by remember(storeSettings) { mutableStateOf(storeSettings.lowStockThreshold.toString()) }
     var gstEnabled by remember(storeSettings) { mutableStateOf(storeSettings.gstEnabled) }
+    var bankName by remember(storeSettings) { mutableStateOf(storeSettings.bankName) }
+    var bankBranch by remember(storeSettings) { mutableStateOf(storeSettings.bankBranch) }
+    var bankAccountNumber by remember(storeSettings) { mutableStateOf(storeSettings.bankAccountNumber) }
+    var bankIfsc by remember(storeSettings) { mutableStateOf(storeSettings.bankIfsc) }
+    var upiId by remember(storeSettings) { mutableStateOf(storeSettings.upiId) }
+    var invoiceTerms by remember(storeSettings) { mutableStateOf(storeSettings.invoiceTerms) }
     var settingsSavedBanner by remember { mutableStateOf(false) }
 
     var showAddEmployeeDialog by remember { mutableStateOf(false) }
@@ -170,10 +179,15 @@ fun SettingsScreen(
                                     Text("Pharmacy Information", style = MaterialTheme.typography.titleMedium, color = OnBackground)
                                     OutlinedTextField(value = storeName, onValueChange = { storeName = it; settingsSavedBanner = false }, label = { Text("Pharmacy Name *") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = pharmacyTextFieldColors(), modifier = Modifier.fillMaxWidth())
                                     OutlinedTextField(value = legalName, onValueChange = { legalName = it; settingsSavedBanner = false }, label = { Text("Legal Entity Name") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = pharmacyTextFieldColors(), modifier = Modifier.fillMaxWidth())
+                                    OutlinedTextField(value = tagline, onValueChange = { tagline = it; settingsSavedBanner = false }, label = { Text("Invoice Tagline") }, placeholder = { Text("A single stop for all your Healthcare needs!") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = pharmacyTextFieldColors(), modifier = Modifier.fillMaxWidth())
                                     OutlinedTextField(value = phone, onValueChange = { phone = it; settingsSavedBanner = false }, label = { Text("Phone Number") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = pharmacyTextFieldColors(), modifier = Modifier.fillMaxWidth())
                                     OutlinedTextField(value = email, onValueChange = { email = it; settingsSavedBanner = false }, label = { Text("Store Email") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = pharmacyTextFieldColors(), modifier = Modifier.fillMaxWidth())
                                     OutlinedTextField(value = address, onValueChange = { address = it; settingsSavedBanner = false }, label = { Text("Store Address") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = pharmacyTextFieldColors(), modifier = Modifier.fillMaxWidth())
-                                    OutlinedTextField(value = gstin, onValueChange = { gstin = it; settingsSavedBanner = false }, label = { Text("GSTIN / Drug License") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = pharmacyTextFieldColors(), modifier = Modifier.fillMaxWidth())
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        OutlinedTextField(value = gstin, onValueChange = { gstin = it; settingsSavedBanner = false }, label = { Text("GSTIN") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = pharmacyTextFieldColors(), modifier = Modifier.weight(1f).testTag("settings_gstin_input"))
+                                        OutlinedTextField(value = drugLicenseNumber, onValueChange = { drugLicenseNumber = it; settingsSavedBanner = false }, label = { Text("Drug Licence No.") }, placeholder = { Text("DL-20B/21B") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = pharmacyTextFieldColors(), modifier = Modifier.weight(1f).testTag("settings_dl_no_input"))
+                                    }
+                                    OutlinedTextField(value = placeOfSupply, onValueChange = { placeOfSupply = it; settingsSavedBanner = false }, label = { Text("Default Place of Supply") }, placeholder = { Text("e.g. Maharashtra (27)") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = pharmacyTextFieldColors(), modifier = Modifier.fillMaxWidth())
                                 }
                             }
                         }
@@ -229,19 +243,67 @@ fun SettingsScreen(
                         }
 
                         item {
+                            PharmacyCard {
+                                Column(
+                                    modifier = Modifier.padding(18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text("Bank & UPI QR (For Tax Invoice)", style = MaterialTheme.typography.titleMedium, color = OnBackground)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        OutlinedTextField(value = bankName, onValueChange = { bankName = it; settingsSavedBanner = false }, label = { Text("Bank Name") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = pharmacyTextFieldColors(), modifier = Modifier.weight(1f))
+                                        OutlinedTextField(value = bankBranch, onValueChange = { bankBranch = it; settingsSavedBanner = false }, label = { Text("Branch") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = pharmacyTextFieldColors(), modifier = Modifier.weight(1f))
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        OutlinedTextField(value = bankAccountNumber, onValueChange = { bankAccountNumber = it; settingsSavedBanner = false }, label = { Text("Account Number") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = pharmacyTextFieldColors(), modifier = Modifier.weight(1f))
+                                        OutlinedTextField(value = bankIfsc, onValueChange = { bankIfsc = it; settingsSavedBanner = false }, label = { Text("IFSC Code") }, singleLine = true, shape = RoundedCornerShape(12.dp), colors = pharmacyTextFieldColors(), modifier = Modifier.weight(1f))
+                                    }
+                                    OutlinedTextField(
+                                        value = upiId,
+                                        onValueChange = { upiId = it; settingsSavedBanner = false },
+                                        label = { Text("UPI ID (Generates Pay QR on Invoices)") },
+                                        placeholder = { Text("e.g. yourpharmacy@icici") },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = pharmacyTextFieldColors(),
+                                        modifier = Modifier.fillMaxWidth().testTag("settings_upi_id_input")
+                                    )
+                                    OutlinedTextField(
+                                        value = invoiceTerms,
+                                        onValueChange = { invoiceTerms = it; settingsSavedBanner = false },
+                                        label = { Text("Invoice Terms & Conditions") },
+                                        minLines = 2,
+                                        maxLines = 4,
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = pharmacyTextFieldColors(),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                        }
+
+                        item {
                             Button(
                                 onClick = {
                                     val updated = StoreSettings(
                                         storeName = storeName.trim(),
                                         legalName = legalName.trim(),
+                                        tagline = tagline.trim(),
                                         phone = phone.trim(),
                                         email = email.trim(),
                                         address = address.trim(),
                                         gstin = gstin.trim(),
+                                        drugLicenseNumber = drugLicenseNumber.trim(),
+                                        placeOfSupply = placeOfSupply.trim(),
                                         invoicePrefix = invoicePrefix.trim(),
                                         taxRate = taxRate.toDoubleOrNull() ?: 12.0,
                                         lowStockThreshold = lowStockThreshold.toIntOrNull() ?: 10,
-                                        gstEnabled = gstEnabled
+                                        gstEnabled = gstEnabled,
+                                        bankName = bankName.trim(),
+                                        bankBranch = bankBranch.trim(),
+                                        bankAccountNumber = bankAccountNumber.trim(),
+                                        bankIfsc = bankIfsc.trim(),
+                                        upiId = upiId.trim(),
+                                        invoiceTerms = invoiceTerms.trim()
                                     )
                                     onUpdateStoreSettings(updated) {
                                         FeedbackEngine.itemAdded()
@@ -251,7 +313,8 @@ fun SettingsScreen(
                                 enabled = storeName.isNotBlank() && !mutationState.isLoading,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(52.dp),
+                                    .height(52.dp)
+                                    .testTag("save_settings_button"),
                                 shape = RoundedCornerShape(14.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = Primary, contentColor = OnPrimary)
                             ) {

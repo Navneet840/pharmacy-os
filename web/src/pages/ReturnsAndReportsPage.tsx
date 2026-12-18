@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { RotateCcw, Download, Printer, Loader2 } from 'lucide-react';
+import { RotateCcw, Download, Printer, Loader2, FileText, IndianRupee } from 'lucide-react';
 import { buildPurchasesHsnSummary, buildSalesHsnSummary } from '../lib/gstEngine';
 import { downloadCsvFile, formatDate, formatDateTime, formatINR, friendlyErrorMessage } from '../lib/security';
 import { createPurchaseReturnTx, createSalesReturnTx } from '../services/pharmacyRepo';
@@ -177,7 +177,20 @@ export const ReportsPage: React.FC<{
   products: Product[];
   sales: Sale[];
   purchases: Purchase[];
-}> = ({ settings, products, sales, purchases }) => {
+  onOpenSaleInvoice: (sale: Sale) => void;
+  onOpenPurchaseInvoice: (purchase: Purchase) => void;
+  onCollectSaleDue?: (sale: Sale) => void;
+  onPayPurchaseUdhar?: (purchase: Purchase) => void;
+}> = ({
+  settings,
+  products,
+  sales,
+  purchases,
+  onOpenSaleInvoice,
+  onOpenPurchaseInvoice,
+  onCollectSaleDue,
+  onPayPurchaseUdhar,
+}) => {
   const [subTab, setSubTab] = useState<'gstr' | 'sales' | 'purchases'>('gstr');
 
   const salesTotal = sales.reduce((s, x) => s + x.totalAmount, 0);
@@ -365,21 +378,60 @@ export const ReportsPage: React.FC<{
                 <th className="py-2 pr-3">Method</th>
                 <th className="py-2 pr-3 text-right">Taxable</th>
                 <th className="py-2 pr-3 text-right">GST</th>
-                <th className="py-2 text-right">Total</th>
+                <th className="py-2 pr-3 text-right">Total</th>
+                <th className="py-2 text-right">Invoice</th>
               </tr>
             </thead>
             <tbody>
-              {sales.map((s) => (
-                <tr key={s.id} className="border-b border-mineral-outline-subtle">
-                  <td className="py-2.5 pr-3 font-mono font-bold text-mineral-primary">{s.invoiceNumber}</td>
-                  <td className="py-2.5 pr-3 text-mineral-muted">{formatDateTime(s.timestamp)}</td>
-                  <td className="py-2.5 pr-3 font-semibold">{s.customerName}</td>
-                  <td className="py-2.5 pr-3">{s.paymentMethod}</td>
-                  <td className="py-2.5 pr-3 text-right tabular-nums">{formatINR(s.taxableAmount)}</td>
-                  <td className="py-2.5 pr-3 text-right tabular-nums">{formatINR(s.totalTax)}</td>
-                  <td className="py-2.5 text-right font-bold tabular-nums">{formatINR(s.totalAmount)}</td>
-                </tr>
-              ))}
+              {sales.map((s) => {
+                const due = Math.max(0, s.totalAmount - s.amountPaid);
+                return (
+                  <tr
+                    key={s.id}
+                    onClick={() => onOpenSaleInvoice(s)}
+                    className="border-b border-mineral-outline-subtle cursor-pointer hover:bg-mineral-well/60"
+                  >
+                    <td className="py-2.5 pr-3 font-mono font-bold text-mineral-primary">{s.invoiceNumber}</td>
+                    <td className="py-2.5 pr-3 text-mineral-muted">{formatDateTime(s.timestamp)}</td>
+                    <td className="py-2.5 pr-3 font-semibold">{s.customerName}</td>
+                    <td className="py-2.5 pr-3">{s.paymentMethod}</td>
+                    <td className="py-2.5 pr-3 text-right tabular-nums">{formatINR(s.taxableAmount)}</td>
+                    <td className="py-2.5 pr-3 text-right tabular-nums">{formatINR(s.totalTax)}</td>
+                    <td className="py-2.5 pr-3 text-right tabular-nums">
+                      <div className="font-bold">{formatINR(s.totalAmount)}</div>
+                      {s.status === 'COMPLETED' && due > 0.01 ? (
+                        <div className="text-[10px] font-bold text-amber-700">Due {formatINR(due)}</div>
+                      ) : null}
+                    </td>
+                    <td className="py-2.5 text-right">
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        {s.status === 'COMPLETED' && due > 0.01 && onCollectSaleDue ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onCollectSaleDue(s);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-50 px-2 py-1 text-[11px] font-extrabold text-amber-800 hover:bg-amber-100"
+                          >
+                            <IndianRupee className="h-3 w-3" /> Collect
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenSaleInvoice(s);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-mineral-outline bg-white px-2.5 py-1 text-[11px] font-bold text-mineral-primary hover:border-mineral-primary"
+                        >
+                          <FileText className="h-3.5 w-3.5" /> Invoice
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </MineralCard>
@@ -393,23 +445,59 @@ export const ReportsPage: React.FC<{
                 <th className="py-2 pr-3">Supplier</th>
                 <th className="py-2 pr-3">Status</th>
                 <th className="py-2 pr-3 text-right">GST ITC</th>
-                <th className="py-2 text-right">Total</th>
+                <th className="py-2 pr-3 text-right">Total</th>
+                <th className="py-2 text-right">Invoice</th>
               </tr>
             </thead>
             <tbody>
               {purchases.map((p) => (
-                <tr key={p.id} className="border-b border-mineral-outline-subtle">
+                <tr
+                  key={p.id}
+                  onClick={() => onOpenPurchaseInvoice(p)}
+                  className="border-b border-mineral-outline-subtle cursor-pointer hover:bg-mineral-well/60"
+                >
                   <td className="py-2.5 pr-3 font-mono font-bold text-mineral-primary">{p.invoiceNumber}</td>
                   <td className="py-2.5 pr-3 text-mineral-muted">{formatDate(p.purchaseDate)}</td>
                   <td className="py-2.5 pr-3 font-semibold">{p.supplierName}</td>
                   <td className="py-2.5 pr-3">
                     <StatusBadge
-                      label={p.paymentStatus}
+                      label={p.paymentStatus === 'UNPAID' ? 'UDHAR' : p.paymentStatus}
                       tone={p.paymentStatus === 'PAID' ? 'success' : p.paymentStatus === 'PARTIAL' ? 'warning' : 'error'}
                     />
                   </td>
                   <td className="py-2.5 pr-3 text-right tabular-nums">{formatINR(p.totalTax)}</td>
-                  <td className="py-2.5 text-right font-bold tabular-nums">{formatINR(p.totalAmount)}</td>
+                  <td className="py-2.5 pr-3 text-right tabular-nums">
+                    <div className="font-bold">{formatINR(p.totalAmount)}</div>
+                    {p.outstanding > 0.01 ? (
+                      <div className="text-[10px] font-bold text-amber-700">Due {formatINR(p.outstanding)}</div>
+                    ) : null}
+                  </td>
+                  <td className="py-2.5 text-right">
+                    <div className="inline-flex items-center justify-end gap-1.5">
+                      {p.outstanding > 0.01 && onPayPurchaseUdhar ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onPayPurchaseUdhar(p);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-50 px-2 py-1 text-[11px] font-extrabold text-amber-800 hover:bg-amber-100"
+                        >
+                          <IndianRupee className="h-3 w-3" /> Pay
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenPurchaseInvoice(p);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-mineral-outline bg-white px-2.5 py-1 text-[11px] font-bold text-mineral-primary hover:border-mineral-primary"
+                      >
+                        <FileText className="h-3.5 w-3.5" /> Invoice
+                      </button>
+                    </div>
+                  </td>
                 </tr>
               ))}
             </tbody>

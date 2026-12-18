@@ -448,24 +448,41 @@ export function subscribeStoreSupport(
 export interface CartSaleLineInput {
   batchId: string;
   batchNumber: string;
+  mfgDate?: number;
+  expiryDate?: number;
   productId: string;
   productName: string;
   hsnCode: string;
+  unit?: string;
   gstRate: number;
   quantity: number;
+  mrp?: number;
   price: number;
+  discountPercent?: number;
 }
 
 export async function createSaleBill(input: {
   tenantId: string;
   customerId?: string;
   customerName: string;
+  customerContactPerson?: string;
+  customerPhone?: string;
+  customerAddress?: string;
+  customerGstin?: string;
+  customerDlNo?: string;
+  placeOfSupply?: string;
   items: CartSaleLineInput[];
   paymentMethod: string;
   amountPaid: number;
   taxType: GstTaxType;
   invoicePrefix?: string;
-}): Promise<{ saleId: string; invoiceNumber: string; totalAmount: number }> {
+}): Promise<{
+  saleId: string;
+  customerId: string;
+  invoiceNumber: string;
+  totalAmount: number;
+  totalDiscount: number;
+}> {
   const { uid, email, db: storeDb } = requireAuth();
   if (!input.tenantId || input.items.length === 0) {
     throw new Error('Add at least one medicine to generate a bill.');
@@ -492,24 +509,41 @@ export async function createSaleBill(input: {
     input.customerId ? getDoc(doc(tenantRef, 'customers', input.customerId)) : Promise.resolve(null),
   ]);
 
+  const batchMap = new Map(batchSnaps.map((s) => [s.id, s]));
   const prodMap = new Map(prodSnaps.map((s) => [s.id, s]));
   const lines: ReturnType<typeof calculateInclusiveLine>[] = [];
+  let totalDiscount = 0;
+
   const sanitizedItems = rawItems.map((it) => {
     const prodSnap = prodMap.get(it.productId);
+    const batchSnap = batchMap.get(it.batchId);
     const qty = Math.max(1, Math.trunc(it.quantity));
     const unitPrice = Math.max(0, it.price);
-    const lineGross = cleanMoney(qty * unitPrice);
+    const mrp = cleanMoney(it.mrp && it.mrp > 0 ? it.mrp : unitPrice);
+    const discPct = clampNumber(it.discountPercent ?? 0, 0, 100);
+    const rawGross = cleanMoney(qty * unitPrice);
+    const discAmt = cleanMoney((rawGross * discPct) / 100);
+    totalDiscount = cleanMoney(totalDiscount + discAmt);
+    const lineGross = cleanMoney(Math.max(0, rawGross - discAmt));
     const hsn = sanitizeHsn(it.hsnCode || (prodSnap?.get('hsnCode') as string) || '') || '3004';
     const gstRate = clampNumber(it.gstRate ?? (prodSnap?.get('taxRate') as number) ?? 12, 0, 100);
     const bd = calculateInclusiveLine(lineGross, gstRate, qty, hsn, taxType);
     lines.push(bd);
+
+    const mfgMs = Math.max(0, Math.trunc(it.mfgDate || Number(batchSnap?.get('mfgDate') || 0)));
+    const expMs = Math.max(0, Math.trunc(it.expiryDate || Number(batchSnap?.get('expiryDate') || 0)));
+    const unitStr = sanitizeText(it.unit || (prodSnap?.get('unit') as string) || '', 30);
+
     const out: Record<string, unknown> = {
       batchId: it.batchId,
       productId: it.productId,
       hsnCode: bd.hsnCode,
       gstRate: bd.gstRate,
       quantity: qty,
+      mrp,
       price: cleanMoney(unitPrice),
+      discountPercent: cleanMoney(discPct),
+      discountAmount: discAmt,
       taxableAmount: bd.taxableAmount,
       cgstAmount: bd.cgstAmount,
       sgstAmount: bd.sgstAmount,
@@ -517,6 +551,9 @@ export async function createSaleBill(input: {
       taxAmount: bd.taxAmount,
       subtotal: bd.grossAmount,
     };
+    if (mfgMs > 0) out.mfgDate = mfgMs;
+    if (expMs > 0) out.expiryDate = expMs;
+    if (unitStr) out.unit = unitStr;
     if (it.batchNumber) out.batchNumber = sanitizeText(it.batchNumber, 80);
     const pName = sanitizeText(it.productName || (prodSnap?.get('name') as string), 160);
     if (pName) out.productName = pName;
@@ -526,6 +563,28 @@ export async function createSaleBill(input: {
   const totals = summarizeGstLines(lines, taxType);
   const totalAmount = totals.grossTotal;
   const cleanPaid = cleanMoney(input.amountPaid);
+  const due = cleanMoney(Math.max(0, totalAmount - cleanPaid));
+  const cleanCustomerName = sanitizeText(input.customerName, 140, 'Walk-in Customer');
+
+  let resolvedCustomerSnap = custSnap && custSnap.exists() ? custSnap : null;
+  let resolvedCustomerId = resolvedCustomerSnap ? resolvedCustomerSnap.id : sanitizeText(input.customerId, 128);
+  if (!resolvedCustomerId && due > 0.01) {
+    const existingCusts = await getDocs(query(collection(tenantRef, 'customers'), where('ownerUid', '==', uid)));
+    const matched = existingCusts.docs.find(
+      (d) => String(d.get('name') || '').trim().toLowerCase() === cleanCustomerName.toLowerCase(),
+    );
+    if (matched) {
+      resolvedCustomerSnap = matched;
+      resolvedCustomerId = matched.id;
+    }
+  }
+
+  const cPerson = sanitizeText(input.customerContactPerson || (resolvedCustomerSnap?.get('contactPerson') as string) || '', 120);
+  const cPhone = sanitizeText(input.customerPhone || (resolvedCustomerSnap?.get('phone') as string) || '', 40);
+  const cAddress = sanitizeText(input.customerAddress || (resolvedCustomerSnap?.get('address') as string) || '', 300);
+  const cGstin = sanitizeText(input.customerGstin || (resolvedCustomerSnap?.get('gstin') as string) || '', 40);
+  const cDlNo = sanitizeText(input.customerDlNo || (resolvedCustomerSnap?.get('drugLicenseNumber') as string) || '', 80);
+  const pos = sanitizeText(input.placeOfSupply || (resolvedCustomerSnap?.get('placeOfSupply') as string) || '', 80);
 
   const batch = writeBatch(storeDb);
   for (const snap of batchSnaps) {
@@ -548,18 +607,34 @@ export async function createSaleBill(input: {
       });
     }
   }
-  if (custSnap && custSnap.exists()) {
-    const curBal = Number(custSnap.get('balance') || 0);
-    const due = Math.max(0, totalAmount - cleanPaid);
-    if (due > 0) {
-      batch.update(custSnap.ref, {
+
+  if (due > 0.01) {
+    if (resolvedCustomerSnap && resolvedCustomerSnap.exists()) {
+      const curBal = Number(resolvedCustomerSnap.get('balance') || 0);
+      batch.update(resolvedCustomerSnap.ref, {
         balance: cleanMoney(curBal + due),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const autoCustRef = doc(collection(tenantRef, 'customers'));
+      resolvedCustomerId = autoCustRef.id;
+      batch.set(autoCustRef, {
+        ownerUid: uid,
+        name: sanitizeText(cleanCustomerName, 120, 'Walk-in Customer'),
+        contactPerson: cPerson,
+        phone: cPhone,
+        email: '',
+        address: cAddress,
+        gstin: cGstin.toUpperCase(),
+        drugLicenseNumber: cDlNo.toUpperCase(),
+        placeOfSupply: pos,
+        balance: due,
+        createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     }
   }
 
-  const cleanCustomerName = sanitizeText(input.customerName, 140, 'Walk-in Customer');
   const salePayload: Record<string, unknown> = {
     ownerUid: uid,
     invoiceNumber,
@@ -567,6 +642,7 @@ export async function createSaleBill(input: {
     items: sanitizedItems,
     taxType: totals.taxType,
     taxableAmount: totals.taxableTotal,
+    totalDiscount,
     cgstAmount: totals.cgstTotal,
     sgstAmount: totals.sgstTotal,
     igstAmount: totals.igstTotal,
@@ -578,7 +654,13 @@ export async function createSaleBill(input: {
     timestamp: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
-  if (input.customerId) salePayload.customerId = input.customerId;
+  if (resolvedCustomerId) salePayload.customerId = resolvedCustomerId;
+  if (cPerson) salePayload.customerContactPerson = cPerson;
+  if (cPhone) salePayload.customerPhone = cPhone;
+  if (cAddress) salePayload.customerAddress = cAddress;
+  if (cGstin) salePayload.customerGstin = cGstin;
+  if (cDlNo) salePayload.customerDlNo = cDlNo;
+  if (pos) salePayload.placeOfSupply = pos;
   if (email) salePayload.createdBy = sanitizeText(email, 160);
   batch.set(saleRef, salePayload);
 
@@ -611,32 +693,48 @@ export async function createSaleBill(input: {
   });
 
   await batch.commit();
-  return { saleId: saleRef.id, invoiceNumber, totalAmount };
+  return { saleId: saleRef.id, customerId: resolvedCustomerId, invoiceNumber, totalAmount, totalDiscount };
 }
 
 export interface PurchaseLineInput {
   productId: string;
   productName: string;
   hsnCode: string;
+  unit?: string;
   gstRate: number;
   batchNumber: string;
+  mfgDate?: number;
   expiryDate: number;
   quantity: number;
+  mrp?: number;
   purchasePrice: number;
   sellingPrice: number;
+  discountPercent?: number;
 }
 
 export async function createPurchaseBill(input: {
   tenantId: string;
   supplierId?: string;
   supplierName: string;
+  supplierContactPerson?: string;
+  supplierPhone?: string;
+  supplierAddress?: string;
+  supplierGstin?: string;
+  supplierDlNo?: string;
+  placeOfSupply?: string;
   invoiceNumber: string;
   purchaseDate: number;
   items: PurchaseLineInput[];
   amountPaid: number;
   paymentMethod: string;
   taxType: GstTaxType;
-}): Promise<{ purchaseId: string; invoiceNumber: string }> {
+}): Promise<{
+  purchaseId: string;
+  supplierId: string;
+  invoiceNumber: string;
+  totalAmount: number;
+  totalDiscount: number;
+}> {
   const { uid, email, db: storeDb } = requireAuth();
   if (!input.tenantId || input.items.length === 0) {
     throw new Error('Add at least one medicine line to record purchase.');
@@ -660,21 +758,30 @@ export async function createPurchaseBill(input: {
 
   const lines: ReturnType<typeof calculateInclusiveLine>[] = [];
   const newBatches: Array<Record<string, unknown>> = [];
+  let totalDiscount = 0;
+
   const sanitizedItems = rawItems.map((it) => {
     const prodSnap = prodMap.get(it.productId);
     const qty = Math.max(1, Math.trunc(it.quantity));
     const purchasePrice = Math.max(0, it.purchasePrice);
     const sellingPrice = Math.max(0, it.sellingPrice || purchasePrice * 1.25);
+    const mrp = cleanMoney(it.mrp && it.mrp > 0 ? it.mrp : sellingPrice);
+    const discPct = clampNumber(it.discountPercent ?? 0, 0, 100);
     const batchNo = sanitizeText(it.batchNumber, 80, `BAT-${String(Date.now()).slice(-4)}`);
-    const expiry = Math.max(0, it.expiryDate || Date.now() + 365 * DAY_MS);
-    const lineGross = cleanMoney(qty * purchasePrice);
+    const mfg = Math.max(0, Math.trunc(it.mfgDate || 0));
+    const expiry = Math.max(0, Math.trunc(it.expiryDate || Date.now() + 365 * DAY_MS));
+    const rawGross = cleanMoney(qty * purchasePrice);
+    const discAmt = cleanMoney((rawGross * discPct) / 100);
+    totalDiscount = cleanMoney(totalDiscount + discAmt);
+    const lineGross = cleanMoney(Math.max(0, rawGross - discAmt));
     const hsn = sanitizeHsn(it.hsnCode || (prodSnap?.get('hsnCode') as string) || '') || '3004';
     const gstRate = clampNumber(it.gstRate ?? (prodSnap?.get('taxRate') as number) ?? 12, 0, 100);
     const bd = calculateInclusiveLine(lineGross, gstRate, qty, hsn, taxType);
+    const unitStr = sanitizeText(it.unit || (prodSnap?.get('unit') as string) || '', 30);
     lines.push(bd);
 
     if (it.productId) {
-      newBatches.push({
+      const bObj: Record<string, unknown> = {
         ownerUid: uid,
         productId: it.productId,
         batchNumber: batchNo,
@@ -684,7 +791,9 @@ export async function createPurchaseBill(input: {
         quantity: qty,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (mfg > 0) bObj.mfgDate = mfg;
+      newBatches.push(bObj);
     }
 
     const row: Record<string, unknown> = {
@@ -694,8 +803,11 @@ export async function createPurchaseBill(input: {
       hsnCode: bd.hsnCode,
       gstRate: bd.gstRate,
       quantity: qty,
+      mrp,
       purchasePrice: cleanMoney(purchasePrice),
       sellingPrice: cleanMoney(sellingPrice),
+      discountPercent: cleanMoney(discPct),
+      discountAmount: discAmt,
       taxableAmount: bd.taxableAmount,
       cgstAmount: bd.cgstAmount,
       sgstAmount: bd.sgstAmount,
@@ -703,6 +815,8 @@ export async function createPurchaseBill(input: {
       taxAmount: bd.taxAmount,
       subtotal: bd.grossAmount,
     };
+    if (mfg > 0) row.mfgDate = mfg;
+    if (unitStr) row.unit = unitStr;
     const pName = sanitizeText(it.productName || (prodSnap?.get('name') as string), 160);
     if (pName) row.productName = pName;
     return row;
@@ -710,9 +824,32 @@ export async function createPurchaseBill(input: {
 
   const totals = summarizeGstLines(lines, taxType);
   const totalAmount = totals.grossTotal;
-  const cleanPaid = cleanMoney(input.amountPaid);
+  const cleanPaid = cleanMoney(Math.min(totalAmount, input.amountPaid));
   const outstanding = cleanMoney(Math.max(0, totalAmount - cleanPaid));
   const paymentStatus = outstanding <= 0 ? 'PAID' : cleanPaid > 0 ? 'PARTIAL' : 'UNPAID';
+
+  const cleanInvoice = sanitizeText(input.invoiceNumber, 80, `SUP-${String(Date.now()).slice(-6)}`);
+  const cleanSuppName = sanitizeText(input.supplierName, 140, 'General Supplier');
+
+  let resolvedSuppSnap = suppSnap && suppSnap.exists() ? suppSnap : null;
+  let resolvedSuppId = resolvedSuppSnap ? resolvedSuppSnap.id : sanitizeText(input.supplierId, 128);
+  if (!resolvedSuppId && outstanding > 0.01) {
+    const existingSupps = await getDocs(query(collection(tenantRef, 'suppliers'), where('ownerUid', '==', uid)));
+    const matched = existingSupps.docs.find(
+      (d) => String(d.get('name') || '').trim().toLowerCase() === cleanSuppName.toLowerCase(),
+    );
+    if (matched) {
+      resolvedSuppSnap = matched;
+      resolvedSuppId = matched.id;
+    }
+  }
+
+  const sPerson = sanitizeText(input.supplierContactPerson || (resolvedSuppSnap?.get('contactPerson') as string) || '', 120);
+  const sPhone = sanitizeText(input.supplierPhone || (resolvedSuppSnap?.get('phone') as string) || '', 40);
+  const sAddress = sanitizeText(input.supplierAddress || (resolvedSuppSnap?.get('address') as string) || '', 300);
+  const sGstin = sanitizeText(input.supplierGstin || (resolvedSuppSnap?.get('gstin') as string) || '', 40);
+  const sDlNo = sanitizeText(input.supplierDlNo || (resolvedSuppSnap?.get('drugLicenseNumber') as string) || '', 80);
+  const pos = sanitizeText(input.placeOfSupply || (resolvedSuppSnap?.get('placeOfSupply') as string) || '', 80);
 
   const batch = writeBatch(storeDb);
   for (const bPayload of newBatches) {
@@ -729,8 +866,32 @@ export async function createPurchaseBill(input: {
     }
   }
 
-  const cleanInvoice = sanitizeText(input.invoiceNumber, 80, `SUP-${String(Date.now()).slice(-6)}`);
-  const cleanSuppName = sanitizeText(input.supplierName, 140, 'General Supplier');
+  if (outstanding > 0.01) {
+    if (resolvedSuppSnap && resolvedSuppSnap.exists()) {
+      const curBal = Number(resolvedSuppSnap.get('balance') || 0);
+      batch.update(resolvedSuppSnap.ref, {
+        balance: cleanMoney(curBal + outstanding),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const autoSuppRef = doc(collection(tenantRef, 'suppliers'));
+      resolvedSuppId = autoSuppRef.id;
+      batch.set(autoSuppRef, {
+        ownerUid: uid,
+        name: sanitizeText(cleanSuppName, 140, 'General Supplier'),
+        contactPerson: sPerson,
+        phone: sPhone,
+        email: '',
+        address: sAddress,
+        gstin: sGstin.toUpperCase(),
+        drugLicenseNumber: sDlNo.toUpperCase(),
+        placeOfSupply: pos,
+        balance: outstanding,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  }
 
   const purchasePayload: Record<string, unknown> = {
     ownerUid: uid,
@@ -740,6 +901,7 @@ export async function createPurchaseBill(input: {
     items: sanitizedItems,
     taxType: totals.taxType,
     taxableAmount: totals.taxableTotal,
+    totalDiscount,
     cgstAmount: totals.cgstTotal,
     sgstAmount: totals.sgstTotal,
     igstAmount: totals.igstTotal,
@@ -748,27 +910,25 @@ export async function createPurchaseBill(input: {
     amountPaid: cleanPaid,
     outstanding,
     paymentStatus,
-    paymentMethod: sanitizeText(input.paymentMethod, 40, 'Cash'),
+    paymentMethod: sanitizeText(input.paymentMethod, 40, paymentStatus === 'UNPAID' ? 'Credit (Udhar)' : 'Bank Transfer'),
     timestamp: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
-  if (input.supplierId) purchasePayload.supplierId = input.supplierId;
+  if (resolvedSuppId) purchasePayload.supplierId = resolvedSuppId;
+  if (sPerson) purchasePayload.supplierContactPerson = sPerson;
+  if (sPhone) purchasePayload.supplierPhone = sPhone;
+  if (sAddress) purchasePayload.supplierAddress = sAddress;
+  if (sGstin) purchasePayload.supplierGstin = sGstin;
+  if (sDlNo) purchasePayload.supplierDlNo = sDlNo;
+  if (pos) purchasePayload.placeOfSupply = pos;
   if (email) purchasePayload.createdBy = sanitizeText(email, 160);
   batch.set(purchaseRef, purchasePayload);
 
-  if (suppSnap && suppSnap.exists() && outstanding > 0) {
-    const curBal = Number(suppSnap.get('balance') || 0);
-    batch.update(suppSnap.ref, {
-      balance: cleanMoney(curBal + outstanding),
-      updatedAt: serverTimestamp(),
-    });
-  }
-
-  const details = `Recorded inward stock bill ${cleanInvoice} from ${cleanSuppName} (₹${totalAmount.toFixed(2)})`;
+  const details = `Recorded inward stock bill ${cleanInvoice} from ${cleanSuppName} (₹${totalAmount.toFixed(2)}, ${paymentStatus})`;
   addAuditLogToBatch(batch, input.tenantId, uid, email, 'CREATE_PURCHASE', purchaseRef.id, details);
   appendTenantActivityToBatch(batch, input.tenantId, 'PURCHASE', details);
   await batch.commit();
-  return { purchaseId: purchaseRef.id, invoiceNumber: cleanInvoice };
+  return { purchaseId: purchaseRef.id, supplierId: resolvedSuppId, invoiceNumber: cleanInvoice, totalAmount, totalDiscount };
 }
 
 export async function createProductRecord(input: {
@@ -856,6 +1016,7 @@ export async function createBatchRecord(input: {
   tenantId: string;
   productId: string;
   batchNumber: string;
+  mfgDate?: number;
   expiryDate: number;
   purchasePrice: number;
   sellingPrice: number;
@@ -870,19 +1031,23 @@ export async function createBatchRecord(input: {
 
   const cleanBatchNo = sanitizeText(input.batchNumber, 80, `BAT-${String(Date.now()).slice(-4)}`);
   const cleanQty = clampInt(input.quantity, 0, 10_000_000);
+  const mfgMs = Math.max(0, Math.trunc(input.mfgDate || 0));
 
-  const batch = writeBatch(storeDb);
-  batch.set(batchRef, {
+  const batchPayload: Record<string, unknown> = {
     ownerUid: uid,
     productId: input.productId,
     batchNumber: cleanBatchNo,
-    expiryDate: Math.max(0, input.expiryDate),
+    expiryDate: Math.max(0, Math.trunc(input.expiryDate)),
     purchasePrice: Math.max(0, input.purchasePrice),
     sellingPrice: Math.max(0, input.sellingPrice),
     quantity: cleanQty,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
-  });
+  };
+  if (mfgMs > 0) batchPayload.mfgDate = mfgMs;
+
+  const batch = writeBatch(storeDb);
+  batch.set(batchRef, batchPayload);
   if (prodSnap.exists()) {
     const curStock = Number(prodSnap.get('totalStock') || 0);
     batch.update(prodRef, { totalStock: curStock + cleanQty, updatedAt: serverTimestamp() });
@@ -935,9 +1100,13 @@ export async function adjustBatchStock(input: {
 export async function addCustomerRecord(input: {
   tenantId: string;
   name: string;
+  contactPerson?: string;
   phone: string;
   email: string;
   address: string;
+  gstin?: string;
+  drugLicenseNumber?: string;
+  placeOfSupply?: string;
 }): Promise<string> {
   const { uid, email, db: storeDb } = requireAuth();
   const cleanName = sanitizeText(input.name, 120);
@@ -948,9 +1117,13 @@ export async function addCustomerRecord(input: {
   batch.set(custRef, {
     ownerUid: uid,
     name: cleanName,
+    contactPerson: sanitizeText(input.contactPerson, 120),
     phone: sanitizeText(input.phone, 40),
     email: sanitizeText(input.email, 160),
     address: sanitizeText(input.address, 300),
+    gstin: sanitizeText(input.gstin, 40).toUpperCase(),
+    drugLicenseNumber: sanitizeText(input.drugLicenseNumber, 80).toUpperCase(),
+    placeOfSupply: sanitizeText(input.placeOfSupply, 80),
     balance: 0,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -962,44 +1135,150 @@ export async function addCustomerRecord(input: {
   return custRef.id;
 }
 
-export async function recordCustomerPaymentTx(input: {
+export async function updateCustomerRecord(input: {
   tenantId: string;
   customerId: string;
+  name: string;
+  contactPerson?: string;
+  phone: string;
+  email: string;
+  address: string;
+  gstin?: string;
+  drugLicenseNumber?: string;
+  placeOfSupply?: string;
+}): Promise<void> {
+  const { db: storeDb } = requireAuth();
+  const cleanName = sanitizeText(input.name, 120);
+  if (!input.customerId || !cleanName) throw new Error('Customer name is required.');
+  await updateDoc(doc(storeDb, 'tenants', input.tenantId, 'customers', input.customerId), {
+    name: cleanName,
+    contactPerson: sanitizeText(input.contactPerson, 120),
+    phone: sanitizeText(input.phone, 40),
+    email: sanitizeText(input.email, 160),
+    address: sanitizeText(input.address, 300),
+    gstin: sanitizeText(input.gstin, 40).toUpperCase(),
+    drugLicenseNumber: sanitizeText(input.drugLicenseNumber, 80).toUpperCase(),
+    placeOfSupply: sanitizeText(input.placeOfSupply, 80),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function recordCustomerPaymentTx(input: {
+  tenantId: string;
+  customerId?: string;
   customerName: string;
+  saleId?: string;
   amount: number;
   paymentMethod: string;
   reference: string;
 }): Promise<void> {
   const { uid, email, db: storeDb } = requireAuth();
   const cleanAmount = cleanMoney(input.amount);
-  if (!input.customerId || cleanAmount <= 0) throw new Error('Enter a positive payment amount.');
+  if (cleanAmount <= 0) throw new Error('Enter a positive payment amount.');
   const tenantRef = doc(storeDb, 'tenants', input.tenantId);
-  const custRef = doc(tenantRef, 'customers', input.customerId);
   const payRef = doc(collection(tenantRef, 'customer_payments'));
-  const custSnap = await getDoc(custRef);
 
-  const cleanName = sanitizeText(input.customerName, 140, 'Customer');
+  const cleanName = sanitizeText(input.customerName, 140, 'Walk-in Customer');
+  const [explicitCustSnap, allCustsSnap, allSalesSnap] = await Promise.all([
+    input.customerId ? getDoc(doc(tenantRef, 'customers', input.customerId)) : Promise.resolve(null),
+    !input.customerId
+      ? getDocs(query(collection(tenantRef, 'customers'), where('ownerUid', '==', uid)))
+      : Promise.resolve(null),
+    getDocs(query(collection(tenantRef, 'sales'), where('ownerUid', '==', uid))),
+  ]);
+
+  let custSnap = explicitCustSnap && explicitCustSnap.exists() ? explicitCustSnap : null;
+  let resolvedCustId = custSnap ? custSnap.id : sanitizeText(input.customerId, 128);
+  if (!custSnap && allCustsSnap) {
+    const matched = allCustsSnap.docs.find(
+      (d) => String(d.get('name') || '').trim().toLowerCase() === cleanName.toLowerCase(),
+    );
+    if (matched) {
+      custSnap = matched;
+      resolvedCustId = matched.id;
+    }
+  }
+
+  const batch = writeBatch(storeDb);
+  let targetRef = custSnap ? custSnap.ref : null;
+  if (!resolvedCustId) {
+    const newCustRef = doc(collection(tenantRef, 'customers'));
+    resolvedCustId = newCustRef.id;
+    targetRef = newCustRef;
+    batch.set(newCustRef, {
+      ownerUid: uid,
+      name: sanitizeText(cleanName, 120, 'Walk-in Customer'),
+      contactPerson: '',
+      phone: '',
+      email: '',
+      address: '',
+      gstin: '',
+      drugLicenseNumber: '',
+      placeOfSupply: '',
+      balance: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } else if (custSnap && custSnap.exists()) {
+    const cur = Number(custSnap.get('balance') || 0);
+    batch.update(custSnap.ref, {
+      balance: cleanMoney(Math.max(0, cur - cleanAmount)),
+      updatedAt: serverTimestamp(),
+    });
+  } else if (targetRef) {
+    batch.update(targetRef, { balance: 0, updatedAt: serverTimestamp() });
+  }
+
   const cleanRef = sanitizeText(input.reference, 120, `RCPT-${String(Date.now()).slice(-5)}`);
   const payload: Record<string, unknown> = {
     ownerUid: uid,
-    customerId: input.customerId,
+    customerId: resolvedCustId,
     customerName: cleanName,
     amount: cleanAmount,
     paymentMethod: sanitizeText(input.paymentMethod, 40, 'Cash'),
     reference: cleanRef,
     timestamp: serverTimestamp(),
   };
+  if (input.saleId) payload.saleId = sanitizeText(input.saleId, 128);
   if (email) payload.createdBy = sanitizeText(email, 160);
-
-  const batch = writeBatch(storeDb);
   batch.set(payRef, payload);
-  if (custSnap.exists()) {
-    const cur = Number(custSnap.get('balance') || 0);
-    batch.update(custRef, {
-      balance: cleanMoney(Math.max(0, cur - cleanAmount)),
-      updatedAt: serverTimestamp(),
+
+  const matchingSales = allSalesSnap.docs
+    .filter((d) => {
+      if (d.get('status') !== 'COMPLETED') return false;
+      if (input.saleId) return d.id === input.saleId;
+      const cid = String(d.get('customerId') || '');
+      const cname = String(d.get('customerName') || '').trim().toLowerCase();
+      return cid === resolvedCustId || (!cid && cname === cleanName.toLowerCase());
+    })
+    .sort((a, b) => {
+      const ams = typeof a.get('timestamp')?.toMillis === 'function' ? a.get('timestamp').toMillis() : 0;
+      const bms = typeof b.get('timestamp')?.toMillis === 'function' ? b.get('timestamp').toMillis() : 0;
+      return ams - bms;
     });
+
+  let remaining = cleanAmount;
+  for (const sDoc of matchingSales) {
+    if (remaining < 0.01) break;
+    const total = Number(sDoc.get('totalAmount') || 0);
+    const curPaid = Number(sDoc.get('amountPaid') || 0);
+    const due = cleanMoney(Math.max(0, total - curPaid));
+    if (due < 0.01) continue;
+    const applyAmt = cleanMoney(Math.min(remaining, due));
+    if (applyAmt < 0.01) continue;
+    const newPaid = cleanMoney(Math.min(total, curPaid + applyAmt));
+    const upd: Record<string, unknown> = {
+      amountPaid: newPaid,
+      updatedAt: serverTimestamp(),
+    };
+    const existingCustId = String(sDoc.get('customerId') || '');
+    if (!existingCustId && resolvedCustId) {
+      upd.customerId = resolvedCustId;
+    }
+    batch.update(sDoc.ref, upd);
+    remaining = cleanMoney(remaining - applyAmt);
   }
+
   const details = `Collected ₹${cleanAmount.toFixed(2)} via ${input.paymentMethod} from ${cleanName}`;
   addAuditLogToBatch(batch, input.tenantId, uid, email, 'CUSTOMER_PAYMENT', payRef.id, details);
   appendTenantActivityToBatch(batch, input.tenantId, 'KHATA', details);
@@ -1009,10 +1288,13 @@ export async function recordCustomerPaymentTx(input: {
 export async function addSupplierRecord(input: {
   tenantId: string;
   name: string;
+  contactPerson?: string;
   phone: string;
   email: string;
   address: string;
   gstin: string;
+  drugLicenseNumber?: string;
+  placeOfSupply?: string;
 }): Promise<string> {
   const { uid, email, db: storeDb } = requireAuth();
   const cleanName = sanitizeText(input.name, 140);
@@ -1023,10 +1305,13 @@ export async function addSupplierRecord(input: {
   batch.set(suppRef, {
     ownerUid: uid,
     name: cleanName,
+    contactPerson: sanitizeText(input.contactPerson, 120),
     phone: sanitizeText(input.phone, 40),
     email: sanitizeText(input.email, 160),
     address: sanitizeText(input.address, 300),
-    gstin: sanitizeText(input.gstin, 40),
+    gstin: sanitizeText(input.gstin, 40).toUpperCase(),
+    drugLicenseNumber: sanitizeText(input.drugLicenseNumber, 80).toUpperCase(),
+    placeOfSupply: sanitizeText(input.placeOfSupply, 80),
     balance: 0,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -1038,9 +1323,37 @@ export async function addSupplierRecord(input: {
   return suppRef.id;
 }
 
-export async function recordSupplierPaymentTx(input: {
+export async function updateSupplierRecord(input: {
   tenantId: string;
   supplierId: string;
+  name: string;
+  contactPerson?: string;
+  phone: string;
+  email: string;
+  address: string;
+  gstin: string;
+  drugLicenseNumber?: string;
+  placeOfSupply?: string;
+}): Promise<void> {
+  const { db: storeDb } = requireAuth();
+  const cleanName = sanitizeText(input.name, 140);
+  if (!input.supplierId || !cleanName) throw new Error('Distributor name is required.');
+  await updateDoc(doc(storeDb, 'tenants', input.tenantId, 'suppliers', input.supplierId), {
+    name: cleanName,
+    contactPerson: sanitizeText(input.contactPerson, 120),
+    phone: sanitizeText(input.phone, 40),
+    email: sanitizeText(input.email, 160),
+    address: sanitizeText(input.address, 300),
+    gstin: sanitizeText(input.gstin, 40).toUpperCase(),
+    drugLicenseNumber: sanitizeText(input.drugLicenseNumber, 80).toUpperCase(),
+    placeOfSupply: sanitizeText(input.placeOfSupply, 80),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function recordSupplierPaymentTx(input: {
+  tenantId: string;
+  supplierId?: string;
   supplierName: string;
   purchaseId?: string;
   amount: number;
@@ -1049,21 +1362,61 @@ export async function recordSupplierPaymentTx(input: {
 }): Promise<void> {
   const { uid, email, db: storeDb } = requireAuth();
   const cleanAmount = cleanMoney(input.amount);
-  if (!input.supplierId || cleanAmount <= 0) throw new Error('Enter a positive payout amount.');
+  if (cleanAmount <= 0) throw new Error('Enter a positive payout amount.');
   const tenantRef = doc(storeDb, 'tenants', input.tenantId);
-  const suppRef = doc(tenantRef, 'suppliers', input.supplierId);
   const payRef = doc(collection(tenantRef, 'supplier_payments'));
 
-  const [suppSnap, allPurchasesSnap] = await Promise.all([
-    getDoc(suppRef),
+  const cleanName = sanitizeText(input.supplierName, 140, 'General Supplier');
+  const [explicitSuppSnap, allSuppsSnap, allPurchasesSnap] = await Promise.all([
+    input.supplierId ? getDoc(doc(tenantRef, 'suppliers', input.supplierId)) : Promise.resolve(null),
+    !input.supplierId
+      ? getDocs(query(collection(tenantRef, 'suppliers'), where('ownerUid', '==', uid)))
+      : Promise.resolve(null),
     getDocs(query(collection(tenantRef, 'purchases'), where('ownerUid', '==', uid))),
   ]);
 
-  const cleanName = sanitizeText(input.supplierName, 140, 'Supplier');
+  let suppSnap = explicitSuppSnap && explicitSuppSnap.exists() ? explicitSuppSnap : null;
+  let resolvedSuppId = suppSnap ? suppSnap.id : sanitizeText(input.supplierId, 128);
+  if (!suppSnap && allSuppsSnap) {
+    const matched = allSuppsSnap.docs.find(
+      (d) => String(d.get('name') || '').trim().toLowerCase() === cleanName.toLowerCase(),
+    );
+    if (matched) {
+      suppSnap = matched;
+      resolvedSuppId = matched.id;
+    }
+  }
+
+  const batch = writeBatch(storeDb);
+  if (!resolvedSuppId) {
+    const newSuppRef = doc(collection(tenantRef, 'suppliers'));
+    resolvedSuppId = newSuppRef.id;
+    batch.set(newSuppRef, {
+      ownerUid: uid,
+      name: cleanName,
+      contactPerson: '',
+      phone: '',
+      email: '',
+      address: '',
+      gstin: '',
+      drugLicenseNumber: '',
+      placeOfSupply: '',
+      balance: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } else if (suppSnap && suppSnap.exists()) {
+    const cur = Number(suppSnap.get('balance') || 0);
+    batch.update(suppSnap.ref, {
+      balance: cleanMoney(Math.max(0, cur - cleanAmount)),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
   const cleanRef = sanitizeText(input.reference, 120, `PAY-${String(Date.now()).slice(-5)}`);
   const payload: Record<string, unknown> = {
     ownerUid: uid,
-    supplierId: input.supplierId,
+    supplierId: resolvedSuppId,
     supplierName: cleanName,
     amount: cleanAmount,
     paymentMethod: sanitizeText(input.paymentMethod, 40, 'Bank Transfer'),
@@ -1072,38 +1425,40 @@ export async function recordSupplierPaymentTx(input: {
   };
   if (input.purchaseId) payload.purchaseId = sanitizeText(input.purchaseId, 128);
   if (email) payload.createdBy = sanitizeText(email, 160);
-
-  const batch = writeBatch(storeDb);
   batch.set(payRef, payload);
-
-  if (suppSnap.exists()) {
-    const cur = Number(suppSnap.get('balance') || 0);
-    batch.update(suppRef, {
-      balance: cleanMoney(Math.max(0, cur - cleanAmount)),
-      updatedAt: serverTimestamp(),
-    });
-  }
 
   let remaining = cleanAmount;
   const targetDocs = allPurchasesSnap.docs
-    .filter((d) => (input.purchaseId ? d.id === input.purchaseId : d.get('supplierId') === input.supplierId))
+    .filter((d) => {
+      if (input.purchaseId) return d.id === input.purchaseId;
+      const sid = String(d.get('supplierId') || '');
+      const sname = String(d.get('supplierName') || '').trim().toLowerCase();
+      return sid === resolvedSuppId || (!sid && sname === cleanName.toLowerCase());
+    })
     .sort((a, b) => Number(a.get('purchaseDate') || 0) - Number(b.get('purchaseDate') || 0));
 
   for (const pDoc of targetDocs) {
     if (remaining < 0.01) break;
+    if (pDoc.get('paymentStatus') === 'PAID') continue;
     const curOut = Number(pDoc.get('outstanding') || 0);
     if (curOut < 0.01) continue;
-    const applyAmt = Math.min(remaining, curOut);
+    const applyAmt = cleanMoney(Math.min(remaining, curOut));
+    if (applyAmt < 0.01) continue;
     const curPaid = Number(pDoc.get('amountPaid') || 0);
     const newOut = cleanMoney(curOut - applyAmt);
     const newPaid = cleanMoney(curPaid + applyAmt);
-    batch.update(pDoc.ref, {
+    const upd: Record<string, unknown> = {
       amountPaid: newPaid,
       outstanding: newOut,
       paymentStatus: newOut <= 0 ? 'PAID' : 'PARTIAL',
       updatedAt: serverTimestamp(),
-    });
-    remaining -= applyAmt;
+    };
+    const existingSuppId = String(pDoc.get('supplierId') || '');
+    if (!existingSuppId && resolvedSuppId) {
+      upd.supplierId = resolvedSuppId;
+    }
+    batch.update(pDoc.ref, upd);
+    remaining = cleanMoney(remaining - applyAmt);
   }
 
   const details = `Paid ₹${cleanAmount.toFixed(2)} via ${input.paymentMethod} to ${cleanName}`;
@@ -1314,7 +1669,16 @@ export async function saveStoreSettings(tenantId: string, settings: StoreSetting
     phone: sanitizeText(settings.phone, 40),
     email: sanitizeText(settings.email, 160),
     address: sanitizeText(settings.address, 300),
-    gstin: sanitizeText(settings.gstin, 40),
+    gstin: sanitizeText(settings.gstin, 40).toUpperCase(),
+    drugLicenseNumber: sanitizeText(settings.drugLicenseNumber, 80).toUpperCase(),
+    tagline: sanitizeText(settings.tagline, 160),
+    placeOfSupply: sanitizeText(settings.placeOfSupply, 80),
+    bankName: sanitizeText(settings.bankName, 120),
+    bankBranch: sanitizeText(settings.bankBranch, 120),
+    bankAccountNumber: sanitizeText(settings.bankAccountNumber, 60),
+    bankIfsc: sanitizeText(settings.bankIfsc, 40).toUpperCase(),
+    upiId: sanitizeText(settings.upiId, 120),
+    invoiceTerms: sanitizeText(settings.invoiceTerms, 800),
     invoicePrefix: cleanPrefix,
     taxRate: cleanTax,
     lowStockThreshold: cleanThreshold,
@@ -1328,7 +1692,7 @@ export async function saveStoreSettings(tenantId: string, settings: StoreSetting
   } else {
     batch.set(docRef, { ownerUid: uid, ...payload, createdAt: serverTimestamp() });
   }
-  const details = `Saved store settings (threshold: ${cleanThreshold}, GST: ${settings.gstEnabled ? `${cleanTax}%` : 'OFF'})`;
+  const details = `Saved store settings (DL: ${payload.drugLicenseNumber || '—'}, threshold: ${cleanThreshold}, GST: ${settings.gstEnabled ? `${cleanTax}%` : 'OFF'})`;
   addAuditLogToBatch(batch, tenantId, uid, email, 'UPDATE_SETTINGS', 'store', details);
   appendTenantActivityToBatch(batch, tenantId, 'SETUP', details);
   await batch.commit();
