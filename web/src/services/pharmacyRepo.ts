@@ -4,21 +4,25 @@ import {
   getDoc,
   getDocs,
   increment,
+  limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
+  Timestamp,
   updateDoc,
   where,
   writeBatch,
   type DocumentReference,
+  type QueryConstraint,
   type Unsubscribe,
   type WriteBatch,
 } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
 import {
   doesSaleMatchCustomer,
-  findMatchingCustomer,
   getSaleDueAmount,
   planCustomerPaymentAllocation,
 } from '../lib/duesEngine';
@@ -176,6 +180,12 @@ export async function createPharmacyWorkspace(input: {
   const cleanOwner = sanitizeText(input.ownerName, 100, cleanName);
   const ownerEmail = sanitizeText(email, 160, `${uid}@pharmacyos.local`);
 
+  const memRef = doc(storeDb, 'memberships', uid);
+  const existingMem = await getDoc(memRef);
+  if (existingMem.exists()) {
+    throw new Error('This account already belongs to a pharmacy workspace.');
+  }
+
   // Step 1: create tenant doc first so Firestore rules exist(/tenants/tenantId) checks succeed
   await setDoc(tenantRef, {
     ownerUid: uid,
@@ -203,29 +213,18 @@ export async function createPharmacyWorkspace(input: {
     updatedAt: serverTimestamp(),
   });
 
-  // Step 2: create/update membership, owner staff record, store settings & audit log
+  // Step 2: create membership, owner staff record, store settings & audit log
   const batch = writeBatch(storeDb);
-  const memRef = doc(storeDb, 'memberships', uid);
-  const memSnap = await getDoc(memRef);
-  if (memSnap.exists()) {
-    batch.update(memRef, {
-      name: cleanOwner,
-      email: sanitizeText(email, 160),
-      tenantId,
-      updatedAt: serverTimestamp(),
-    });
-  } else {
-    batch.set(memRef, {
-      memberUid: uid,
-      email: sanitizeText(email, 160),
-      name: cleanOwner,
-      role: 'OWNER',
-      status: 'ACTIVE',
-      tenantId,
-      joinedAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  }
+  batch.set(memRef, {
+    memberUid: uid,
+    email: sanitizeText(email, 160),
+    name: cleanOwner,
+    role: 'OWNER',
+    status: 'ACTIVE',
+    tenantId,
+    joinedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
 
   batch.set(doc(tenantRef, 'staff', uid), {
     ownerUid: uid,
@@ -268,12 +267,17 @@ function listenTenantCollection<T>(
   mapper: (snap: Parameters<typeof mapProduct>[0]) => T,
   onData: (items: T[]) => void,
   onError?: (err: Error) => void,
+  options?: { orderByField?: string; descending?: boolean; limitCount?: number },
 ): Unsubscribe {
   if (!db || !auth?.currentUser || !tenantId) return () => {};
-  const q = query(
-    collection(db, 'tenants', tenantId, collectionName),
-    where('ownerUid', '==', auth.currentUser.uid),
-  );
+  const constraints: QueryConstraint[] = [where('ownerUid', '==', auth.currentUser.uid)];
+  if (options?.orderByField) {
+    constraints.push(orderBy(options.orderByField, options.descending === false ? 'asc' : 'desc'));
+  }
+  if (options?.limitCount && options.limitCount > 0) {
+    constraints.push(limit(options.limitCount));
+  }
+  const q = query(collection(db, 'tenants', tenantId, collectionName), ...constraints);
   return onSnapshot(
     q,
     (snap) => {
@@ -318,6 +322,7 @@ export function subscribeStoreData(
       mapSale,
       (list) => handlers.onSales(list.sort((a, b) => b.timestamp - a.timestamp)),
       onError,
+      { orderByField: 'timestamp', descending: true, limitCount: 300 },
     ),
     listenTenantCollection(
       tenantId,
@@ -325,6 +330,7 @@ export function subscribeStoreData(
       mapPurchase,
       (list) => handlers.onPurchases(list.sort((a, b) => b.timestamp - a.timestamp)),
       onError,
+      { orderByField: 'timestamp', descending: true, limitCount: 300 },
     ),
     listenTenantCollection(
       tenantId,
@@ -347,13 +353,7 @@ export function subscribeStoreData(
       (list) => handlers.onStaff(list.sort((a, b) => a.joinedAt - b.joinedAt)),
       onError,
     ),
-    listenTenantCollection(
-      tenantId,
-      'audit_logs',
-      mapAuditLog,
-      (list) => handlers.onAuditLogs(list.sort((a, b) => b.timestamp - a.timestamp).slice(0, 60)),
-      onError,
-    ),
+    // audit_logs is lazy-subscribed via subscribeAuditLogs when Settings → Audit opens.
     listenTenantCollection(
       tenantId,
       'customer_payments',
@@ -389,6 +389,104 @@ export function subscribeStoreData(
     ),
   ];
   return () => unsubs.forEach((u) => u());
+}
+
+export function subscribeAuditLogs(
+  tenantId: string,
+  onData: (logs: AuditLog[]) => void,
+  onError?: (err: Error) => void,
+  limitCount = 100,
+): Unsubscribe {
+  return listenTenantCollection(
+    tenantId,
+    'audit_logs',
+    mapAuditLog,
+    (list) => onData(list.sort((a, b) => b.timestamp - a.timestamp)),
+    onError,
+    { orderByField: 'timestamp', descending: true, limitCount },
+  );
+}
+
+export async function fetchOlderSales(
+  tenantId: string,
+  beforeTimestampMs: number,
+  limitCount = 300,
+): Promise<Sale[]> {
+  const { uid, db: storeDb } = requireAuth();
+  if (!tenantId) return [];
+  const constraints: QueryConstraint[] = [
+    where('ownerUid', '==', uid),
+    orderBy('timestamp', 'desc'),
+  ];
+  if (beforeTimestampMs > 0) {
+    constraints.push(startAfter(Timestamp.fromMillis(beforeTimestampMs)));
+  }
+  constraints.push(limit(clampInt(limitCount, 1, 500)));
+  const snap = await getDocs(query(collection(storeDb, 'tenants', tenantId, 'sales'), ...constraints));
+  return snap.docs.map(mapSale).sort((a, b) => b.timestamp - a.timestamp);
+}
+
+export async function fetchOlderPurchases(
+  tenantId: string,
+  beforeTimestampMs: number,
+  limitCount = 300,
+): Promise<Purchase[]> {
+  const { uid, db: storeDb } = requireAuth();
+  if (!tenantId) return [];
+  const constraints: QueryConstraint[] = [
+    where('ownerUid', '==', uid),
+    orderBy('timestamp', 'desc'),
+  ];
+  if (beforeTimestampMs > 0) {
+    constraints.push(startAfter(Timestamp.fromMillis(beforeTimestampMs)));
+  }
+  constraints.push(limit(clampInt(limitCount, 1, 500)));
+  const snap = await getDocs(query(collection(storeDb, 'tenants', tenantId, 'purchases'), ...constraints));
+  return snap.docs.map(mapPurchase).sort((a, b) => b.timestamp - a.timestamp);
+}
+
+export async function fetchUnpaidSalesForCustomer(
+  tenantId: string,
+  customerId: string,
+  limitCount = 200,
+): Promise<Sale[]> {
+  const { uid, db: storeDb } = requireAuth();
+  if (!tenantId || !customerId) return [];
+  const snap = await getDocs(
+    query(
+      collection(storeDb, 'tenants', tenantId, 'sales'),
+      where('ownerUid', '==', uid),
+      where('customerId', '==', customerId),
+      orderBy('timestamp', 'desc'),
+      limit(clampInt(limitCount, 1, 500)),
+    ),
+  );
+  return snap.docs
+    .map(mapSale)
+    .filter((s) => s.status === 'COMPLETED' && getSaleDueAmount(s) > 0.01)
+    .sort((a, b) => b.timestamp - a.timestamp);
+}
+
+export async function fetchUnpaidPurchasesForSupplier(
+  tenantId: string,
+  supplierId: string,
+  limitCount = 200,
+): Promise<Purchase[]> {
+  const { uid, db: storeDb } = requireAuth();
+  if (!tenantId || !supplierId) return [];
+  const snap = await getDocs(
+    query(
+      collection(storeDb, 'tenants', tenantId, 'purchases'),
+      where('ownerUid', '==', uid),
+      where('supplierId', '==', supplierId),
+      orderBy('timestamp', 'desc'),
+      limit(clampInt(limitCount, 1, 500)),
+    ),
+  );
+  return snap.docs
+    .map(mapPurchase)
+    .filter((p) => p.outstanding > 0.01 && p.paymentStatus !== 'PAID')
+    .sort((a, b) => b.timestamp - a.timestamp);
 }
 
 export function subscribeSubscriptionConfig(onData: (cfg: SubscriptionConfig) => void): Unsubscribe {
@@ -575,20 +673,18 @@ export async function createSaleBill(input: {
   const rawInputPhone = sanitizeText(input.customerPhone || '', 40);
   let resolvedCustomerSnap = custSnap && custSnap.exists() ? custSnap : null;
   let resolvedCustomerId = resolvedCustomerSnap ? resolvedCustomerSnap.id : '';
-  if (!resolvedCustomerSnap && due > 0.01) {
-    const existingCusts = await getDocs(query(collection(tenantRef, 'customers'), where('ownerUid', '==', uid)));
-    const matched = findMatchingCustomer(
-      existingCusts.docs.map((d) => ({
-        id: d.id,
-        name: String(d.get('name') || ''),
-        phone: String(d.get('phone') || ''),
-        snap: d,
-      })),
-      cleanCustomerName,
-      rawInputPhone,
+  if (!resolvedCustomerSnap && due > 0.01 && rawInputPhone) {
+    const phoneSnap = await getDocs(
+      query(
+        collection(tenantRef, 'customers'),
+        where('ownerUid', '==', uid),
+        where('phone', '==', rawInputPhone),
+        limit(1),
+      ),
     );
+    const matched = phoneSnap.docs[0];
     if (matched) {
-      resolvedCustomerSnap = matched.snap;
+      resolvedCustomerSnap = matched;
       resolvedCustomerId = matched.id;
     }
   }
@@ -1193,12 +1289,10 @@ export async function recordCustomerPaymentTx(input: {
   const tenantRef = doc(storeDb, 'tenants', input.tenantId);
   const payRef = doc(collection(tenantRef, 'customer_payments'));
 
-  const [allCustsSnap, allSalesSnap] = await Promise.all([
-    getDocs(query(collection(tenantRef, 'customers'), where('ownerUid', '==', uid))),
-    getDocs(query(collection(tenantRef, 'sales'), where('ownerUid', '==', uid))),
-  ]);
-
-  const targetSaleDoc = input.saleId ? allSalesSnap.docs.find((d) => d.id === input.saleId) || null : null;
+  // Scoped reads: direct saleId fetch + single customer fetch + customerId-indexed sales query.
+  const targetSaleDoc = input.saleId
+    ? await getDoc(doc(tenantRef, 'sales', input.saleId)).then((s) => (s.exists() ? s : null))
+    : null;
   const seedCustId = sanitizeText(
     input.customerId || String(targetSaleDoc?.get('customerId') || ''),
     128,
@@ -1213,20 +1307,19 @@ export async function recordCustomerPaymentTx(input: {
     40,
   );
 
-  const custById = seedCustId ? allCustsSnap.docs.find((d) => d.id === seedCustId) || null : null;
-  let custSnap = custById;
-  if (!custSnap) {
-    const matched = findMatchingCustomer(
-      allCustsSnap.docs.map((d) => ({
-        id: d.id,
-        name: String(d.get('name') || ''),
-        phone: String(d.get('phone') || ''),
-        snap: d,
-      })),
-      cleanName,
-      cleanPhone,
+  let custSnap = seedCustId
+    ? await getDoc(doc(tenantRef, 'customers', seedCustId)).then((s) => (s.exists() ? s : null))
+    : null;
+  if (!custSnap && cleanPhone) {
+    const phoneCustSnap = await getDocs(
+      query(
+        collection(tenantRef, 'customers'),
+        where('ownerUid', '==', uid),
+        where('phone', '==', cleanPhone),
+        limit(1),
+      ),
     );
-    if (matched) custSnap = matched.snap;
+    custSnap = phoneCustSnap.docs[0] || null;
   }
 
   const targetCustomerRef = custSnap ? custSnap.ref : doc(collection(tenantRef, 'customers'));
@@ -1235,10 +1328,44 @@ export async function recordCustomerPaymentTx(input: {
     String(custSnap?.get('phone') || '') || cleanPhone,
     40,
   );
-  const knownCustomerIds = new Set(allCustsSnap.docs.map((d) => d.id));
+  const knownCustomerIds = custSnap ? new Set([custSnap.id]) : new Set<string>();
 
-  const candidateSalesDocs = allSalesSnap.docs.filter((d) => {
-    if (String(d.get('status') || 'COMPLETED') !== 'COMPLETED') return false;
+  const scopedSalesMap = new Map<string, typeof targetSaleDoc extends infer _ ? NonNullable<typeof targetSaleDoc> : never>();
+  if (targetSaleDoc && String(targetSaleDoc.get('status') || 'COMPLETED') === 'COMPLETED') {
+    scopedSalesMap.set(targetSaleDoc.id, targetSaleDoc);
+  }
+  if (custSnap) {
+    const linkedSnap = await getDocs(
+      query(
+        collection(tenantRef, 'sales'),
+        where('ownerUid', '==', uid),
+        where('customerId', '==', custSnap.id),
+        orderBy('timestamp', 'desc'),
+        limit(200),
+      ),
+    );
+    for (const d of linkedSnap.docs) {
+      if (String(d.get('status') || 'COMPLETED') === 'COMPLETED') {
+        scopedSalesMap.set(d.id, d);
+      }
+    }
+  } else if (!targetSaleDoc && cleanPhone) {
+    const phoneSalesSnap = await getDocs(
+      query(
+        collection(tenantRef, 'sales'),
+        where('ownerUid', '==', uid),
+        where('customerPhone', '==', cleanPhone),
+        limit(50),
+      ),
+    );
+    for (const d of phoneSalesSnap.docs) {
+      if (String(d.get('status') || 'COMPLETED') === 'COMPLETED') {
+        scopedSalesMap.set(d.id, d);
+      }
+    }
+  }
+
+  const candidateSalesDocs = Array.from(scopedSalesMap.values()).filter((d) => {
     if (input.saleId && d.id === input.saleId) return true;
     const cid = String(d.get('customerId') || '').trim();
     if (cid && cid === resolvedCustId) return true;

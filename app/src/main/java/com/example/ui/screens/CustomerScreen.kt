@@ -81,7 +81,8 @@ fun CustomerScreen(
     isExporting: Boolean = false,
     onExport: (ExportScope, ExportStatusFilter, ExportFormatChoice, String?, String?, (Result<List<ExportFileRecord>>) -> Unit) -> Unit = { _, _, _, _, _, _ -> },
     onOpenSaleInvoice: (Sale) -> Unit = {},
-    onCollectUnlinkedSale: (Sale) -> Unit = {}
+    onCollectUnlinkedSale: (Sale) -> Unit = {},
+    onLoadOlderUnpaidBills: (customerId: String, onDone: (Int) -> Unit) -> Unit = { _, cb -> cb(0) }
 ) {
     // 0: Pending Dues, 1: All Customers, 2: Receipts
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -699,7 +700,38 @@ fun CustomerScreen(
                     )
                 }
                 HorizontalDivider(color = OutlineSubtle)
-                Text("Bills & Invoices (${custSales.size})", style = MaterialTheme.typography.labelMedium, color = OnSurfaceVariant)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Bills & Invoices (${custSales.size})", style = MaterialTheme.typography.labelMedium, color = OnSurfaceVariant)
+                    if (hasDue) {
+                        var loadingOlder by remember(cust.id) { mutableStateOf(false) }
+                        var olderLoadedNote by remember(cust.id) { mutableStateOf<String?>(null) }
+                        TextButton(
+                            onClick = {
+                                if (!loadingOlder) {
+                                    loadingOlder = true
+                                    olderLoadedNote = null
+                                    onLoadOlderUnpaidBills(cust.id) { count ->
+                                        loadingOlder = false
+                                        olderLoadedNote = if (count > 0) "Synced $count unpaid" else "All synced"
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("customer_load_older_unpaid_btn")
+                        ) {
+                            Text(
+                                olderLoadedNote ?: if (loadingOlder) "Loading..." else "Load Older Unpaid",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Primary
+                            )
+                        }
+                    }
+                }
                 if (custSales.isEmpty()) {
                     Text("No invoices yet", style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
                 } else {

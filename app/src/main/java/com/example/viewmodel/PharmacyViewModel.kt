@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.FirebaseRepository
 import com.example.data.TestDataSeeder
 import com.example.domain.models.*
+import com.example.util.DuesEngine
 import com.example.util.GstTaxType
 import com.example.util.LedgerExportManager
 import com.example.util.NotificationHelper
@@ -89,6 +90,27 @@ class PharmacyViewModel(
 
     private val _isExporting = MutableStateFlow(false)
     val isExporting: StateFlow<Boolean> = _isExporting.asStateFlow()
+
+    private val _isLoadingOlderSales = MutableStateFlow(false)
+    val isLoadingOlderSales: StateFlow<Boolean> = _isLoadingOlderSales.asStateFlow()
+
+    private val _hasMoreOlderSales = MutableStateFlow(true)
+    val hasMoreOlderSales: StateFlow<Boolean> = _hasMoreOlderSales.asStateFlow()
+
+    private val _isLoadingOlderPurchases = MutableStateFlow(false)
+    val isLoadingOlderPurchases: StateFlow<Boolean> = _isLoadingOlderPurchases.asStateFlow()
+
+    private val _hasMoreOlderPurchases = MutableStateFlow(true)
+    val hasMoreOlderPurchases: StateFlow<Boolean> = _hasMoreOlderPurchases.asStateFlow()
+
+    private val _isLoadingAuditLogs = MutableStateFlow(false)
+    val isLoadingAuditLogs: StateFlow<Boolean> = _isLoadingAuditLogs.asStateFlow()
+
+    private var liveSales: List<Sale> = emptyList()
+    private val olderSalesById = LinkedHashMap<String, Sale>()
+    private var livePurchases: List<Purchase> = emptyList()
+    private val olderPurchasesById = LinkedHashMap<String, Purchase>()
+    private var auditLogsJob: Job? = null
 
     private var activeTenantId: String? = null
     private val listeningJobs = mutableListOf<Job>()
@@ -243,14 +265,28 @@ class PharmacyViewModel(
         if (activeTenantId == tenantId && listeningJobs.isNotEmpty()) return
         activeTenantId = tenantId
         stopListening()
+        olderSalesById.clear()
+        olderPurchasesById.clear()
+        liveSales = emptyList()
+        livePurchases = emptyList()
+        _hasMoreOlderSales.value = true
+        _hasMoreOlderPurchases.value = true
 
         collectFirestoreFlow(repo.listenProducts(tenantId), "Products") { list ->
             _products.value = list
             evaluateStockAlerts(list)
         }
         collectFirestoreFlow(repo.listenBatches(tenantId), "Batches") { _batches.value = it }
-        collectFirestoreFlow(repo.listenSales(tenantId), "Sales") { _sales.value = it }
-        collectFirestoreFlow(repo.listenPurchases(tenantId), "Purchases") { _purchases.value = it }
+        collectFirestoreFlow(repo.listenSales(tenantId, 300L), "Sales") { list ->
+            liveSales = list
+            if (olderSalesById.isEmpty()) _hasMoreOlderSales.value = list.size >= 300
+            emitMergedSales()
+        }
+        collectFirestoreFlow(repo.listenPurchases(tenantId, 300L), "Purchases") { list ->
+            livePurchases = list
+            if (olderPurchasesById.isEmpty()) _hasMoreOlderPurchases.value = list.size >= 300
+            emitMergedPurchases()
+        }
         collectFirestoreFlow(repo.listenCustomers(tenantId), "Customers") { _customers.value = it }
         collectFirestoreFlow(repo.listenSuppliers(tenantId), "Suppliers") { _suppliers.value = it }
         collectFirestoreFlow(repo.listenMemberships(tenantId), "Memberships") { _memberships.value = it }
@@ -258,16 +294,143 @@ class PharmacyViewModel(
             _storeSettings.value = settings
             evaluateStockAlerts(_products.value, notifySystem = false)
         }
-        collectFirestoreFlow(repo.listenAuditLogs(tenantId), "AuditLogs") { _auditLogs.value = it }
+        // Audit logs are lazy-loaded only when Settings → Audit tab opens.
         collectFirestoreFlow(repo.listenCustomerPayments(tenantId), "CustomerPayments") { _customerPayments.value = it }
         collectFirestoreFlow(repo.listenSupplierPayments(tenantId), "SupplierPayments") { _supplierPayments.value = it }
         collectFirestoreFlow(repo.listenSalesReturns(tenantId), "SalesReturns") { _salesReturns.value = it }
         collectFirestoreFlow(repo.listenPurchaseReturns(tenantId), "PurchaseReturns") { _purchaseReturns.value = it }
     }
 
+    private fun emitMergedSales() {
+        val merged = LinkedHashMap<String, Sale>()
+        liveSales.forEach { merged[it.id] = it }
+        olderSalesById.forEach { (id, s) -> if (!merged.containsKey(id)) merged[id] = s }
+        _sales.value = merged.values.sortedByDescending { it.timestamp }
+    }
+
+    private fun emitMergedPurchases() {
+        val merged = LinkedHashMap<String, Purchase>()
+        livePurchases.forEach { merged[it.id] = it }
+        olderPurchasesById.forEach { (id, p) -> if (!merged.containsKey(id)) merged[id] = p }
+        _purchases.value = merged.values.sortedByDescending { it.timestamp }
+    }
+
+    fun startAuditLogsListening() {
+        val tenantId = activeTenantId?.takeIf { it.isNotBlank() } ?: return
+        if (auditLogsJob?.isActive == true) return
+        _isLoadingAuditLogs.value = true
+        auditLogsJob = viewModelScope.launch {
+            repo.listenAuditLogs(tenantId, 100L)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    _isLoadingAuditLogs.value = false
+                    Log.w("PharmacyViewModel", "AuditLogs listener error: ${error.message}", error)
+                }
+                .collect { logs ->
+                    _auditLogs.value = logs
+                    _isLoadingAuditLogs.value = false
+                }
+        }
+    }
+
+    fun stopAuditLogsListening() {
+        auditLogsJob?.cancel()
+        auditLogsJob = null
+    }
+
+    fun loadOlderSales(limitCount: Long = 300L) {
+        val tenantId = activeTenantId?.takeIf { it.isNotBlank() } ?: return
+        if (_isLoadingOlderSales.value || !_hasMoreOlderSales.value) return
+        val oldestTs = _sales.value.minOfOrNull { it.timestamp } ?: 0L
+        _isLoadingOlderSales.value = true
+        viewModelScope.launch {
+            val result = repo.fetchOlderSales(tenantId, oldestTs, limitCount)
+            result.onSuccess { fetched ->
+                var added = 0
+                for (sale in fetched) {
+                    if (!olderSalesById.containsKey(sale.id) && liveSales.none { it.id == sale.id }) {
+                        olderSalesById[sale.id] = sale
+                        added++
+                    }
+                }
+                _hasMoreOlderSales.value = fetched.size >= limitCount.toInt() && added > 0
+                emitMergedSales()
+            }.onFailure { e ->
+                _mutationState.value = MutationState(errorMessage = friendlyError(e, "Failed to load older sales"))
+            }
+            _isLoadingOlderSales.value = false
+        }
+    }
+
+    fun loadOlderPurchases(limitCount: Long = 300L) {
+        val tenantId = activeTenantId?.takeIf { it.isNotBlank() } ?: return
+        if (_isLoadingOlderPurchases.value || !_hasMoreOlderPurchases.value) return
+        val oldestTs = _purchases.value.minOfOrNull { it.timestamp } ?: 0L
+        _isLoadingOlderPurchases.value = true
+        viewModelScope.launch {
+            val result = repo.fetchOlderPurchases(tenantId, oldestTs, limitCount)
+            result.onSuccess { fetched ->
+                var added = 0
+                for (p in fetched) {
+                    if (!olderPurchasesById.containsKey(p.id) && livePurchases.none { it.id == p.id }) {
+                        olderPurchasesById[p.id] = p
+                        added++
+                    }
+                }
+                _hasMoreOlderPurchases.value = fetched.size >= limitCount.toInt() && added > 0
+                emitMergedPurchases()
+            }.onFailure { e ->
+                _mutationState.value = MutationState(errorMessage = friendlyError(e, "Failed to load older purchases"))
+            }
+            _isLoadingOlderPurchases.value = false
+        }
+    }
+
+    fun loadUnpaidSalesForCustomer(customerId: String, onDone: (Int) -> Unit = {}) {
+        val tenantId = activeTenantId?.takeIf { it.isNotBlank() } ?: return
+        if (customerId.isBlank()) return
+        viewModelScope.launch {
+            repo.fetchUnpaidSalesForCustomer(tenantId, customerId)
+                .onSuccess { list ->
+                    for (sale in list) {
+                        olderSalesById[sale.id] = sale
+                    }
+                    emitMergedSales()
+                    onDone(list.size)
+                }
+                .onFailure { e ->
+                    _mutationState.value = MutationState(errorMessage = friendlyError(e, "Failed to fetch older unpaid bills"))
+                    onDone(0)
+                }
+        }
+    }
+
+    fun loadUnpaidPurchasesForSupplier(supplierId: String, onDone: (Int) -> Unit = {}) {
+        val tenantId = activeTenantId?.takeIf { it.isNotBlank() } ?: return
+        if (supplierId.isBlank()) return
+        viewModelScope.launch {
+            repo.fetchUnpaidPurchasesForSupplier(tenantId, supplierId)
+                .onSuccess { list ->
+                    for (p in list) {
+                        olderPurchasesById[p.id] = p
+                    }
+                    emitMergedPurchases()
+                    onDone(list.size)
+                }
+                .onFailure { e ->
+                    _mutationState.value = MutationState(errorMessage = friendlyError(e, "Failed to fetch older unpaid purchases"))
+                    onDone(0)
+                }
+        }
+    }
+
     private fun stopListening() {
         listeningJobs.forEach { it.cancel() }
         listeningJobs.clear()
+        stopAuditLogsListening()
     }
 
     // -------------------------------------------------------------
@@ -348,10 +511,21 @@ class PharmacyViewModel(
         if (_mutationState.value.isLoading) return
         _mutationState.value = MutationState(isLoading = true)
 
+        // RAM-first matching avoids scanning the full customers collection in Firestore.
+        val resolvedCustomerId = if (customerId.isNullOrBlank()) {
+            DuesEngine.findMatchingCustomer(
+                customers = _customers.value,
+                customerName = customerName,
+                customerPhone = customerPhone
+            )?.id
+        } else {
+            customerId
+        }
+
         viewModelScope.launch {
             val result = repo.createSale(
                 tenantId = tenantId,
-                customerId = customerId,
+                customerId = resolvedCustomerId,
                 customerName = customerName,
                 customerPhone = customerPhone,
                 items = items,

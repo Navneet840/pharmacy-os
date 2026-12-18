@@ -10,6 +10,7 @@ import {
   ReceiptIndianRupee,
   IndianRupee,
 } from 'lucide-react';
+import { findMatchingCustomer } from '../lib/duesEngine';
 import {
   calculateInclusiveLine,
   summarizeGstLines,
@@ -225,7 +226,14 @@ export const BillingPosPage: React.FC<BillingPosPageProps> = ({
     if (cart.length === 0 || submitting) return;
     setSubmitting(true);
     try {
-      const cust = customers.find((c) => c.id === selectedCustomerId);
+      const cust =
+        customers.find((c) => c.id === selectedCustomerId) ||
+        findMatchingCustomer(
+          customers,
+          walkInName.trim() || 'Walk-in Customer',
+          walkInPhone.trim(),
+        ) ||
+        undefined;
       const customerName = cust?.name || walkInName.trim() || 'Walk-in Customer';
       const resolvedPhone = cust?.phone || walkInPhone.trim();
       const pos = placeOfSupply.trim() || cust?.placeOfSupply || settings.placeOfSupply || '';

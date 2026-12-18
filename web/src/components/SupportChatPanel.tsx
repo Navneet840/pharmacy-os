@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ImagePlus, Send, CheckCircle2, Clock, X, Loader2 } from 'lucide-react';
+import { ImagePlus, Send, CheckCircle2, Clock, X, Loader2, Trash2 } from 'lucide-react';
 import { compressImageFileToBase64, formatDateTime, friendlyErrorMessage } from '../lib/security';
 import type { SupportMessage, SupportThread } from '../types/models';
 import {
@@ -17,6 +17,8 @@ interface SupportChatPanelProps {
   storeName: string;
   onSend: (text: string, imageBase64: string) => Promise<void>;
   onToggleStatus?: (newStatus: 'OPEN' | 'RESOLVED') => Promise<void>;
+  onDeleteMessagePhoto?: (messageId: string) => Promise<void>;
+  onClearThreadPhotos?: () => Promise<void>;
   onZoomImage: (src: string) => void;
 }
 
@@ -27,8 +29,11 @@ export const SupportChatPanel: React.FC<SupportChatPanelProps> = ({
   storeName,
   onSend,
   onToggleStatus,
+  onDeleteMessagePhoto,
+  onClearThreadPhotos,
   onZoomImage,
 }) => {
+  const hasAnyPhotos = messages.some((m) => Boolean(m.imageBase64));
   const [text, setText] = useState('');
   const [imageBase64, setImageBase64] = useState('');
   const [sending, setSending] = useState(false);
@@ -92,22 +97,42 @@ export const SupportChatPanel: React.FC<SupportChatPanelProps> = ({
           </p>
         </div>
 
-        {viewerRole === 'ADMIN' && onToggleStatus && thread ? (
-          <button
-            type="button"
-            onClick={() => onToggleStatus(isResolved ? 'OPEN' : 'RESOLVED')}
-            className={secondaryBtnClass}
-          >
-            {isResolved ? (
-              <>
-                <Clock className="h-4 w-4 text-mineral-warning" /> Reopen Ticket
-              </>
-            ) : (
-              <>
-                <CheckCircle2 className="h-4 w-4 text-mineral-success" /> Mark Resolved
-              </>
-            )}
-          </button>
+        {viewerRole === 'ADMIN' ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {onClearThreadPhotos && hasAnyPhotos ? (
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!window.confirm('Permanently delete all photos in this support chat? Text messages will remain.')) return;
+                  try {
+                    await onClearThreadPhotos();
+                  } catch (err) {
+                    setCompError(friendlyErrorMessage(err, 'Failed to clear photos.'));
+                  }
+                }}
+                className={`${secondaryBtnClass} text-mineral-error`}
+              >
+                <Trash2 className="h-4 w-4" /> Clear Photos
+              </button>
+            ) : null}
+            {onToggleStatus && thread ? (
+              <button
+                type="button"
+                onClick={() => onToggleStatus(isResolved ? 'OPEN' : 'RESOLVED')}
+                className={secondaryBtnClass}
+              >
+                {isResolved ? (
+                  <>
+                    <Clock className="h-4 w-4 text-mineral-warning" /> Reopen Ticket
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="h-4 w-4 text-mineral-success" /> Mark Resolved
+                  </>
+                )}
+              </button>
+            ) : null}
+          </div>
         ) : null}
       </div>
 
@@ -146,13 +171,33 @@ export const SupportChatPanel: React.FC<SupportChatPanelProps> = ({
                     <p className="whitespace-pre-wrap text-sm leading-relaxed break-words">{msg.text}</p>
                   ) : null}
                   {msg.imageBase64 ? (
-                    <div className="mt-2">
+                    <div className="mt-2 space-y-1.5">
                       <SafeImageThumbnail
                         base64={msg.imageBase64}
                         alt="Support screenshot"
                         className="max-h-56 w-auto rounded-xl border border-black/15 bg-white object-contain"
                         onZoom={onZoomImage}
                       />
+                      {viewerRole === 'ADMIN' && onDeleteMessagePhoto ? (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!window.confirm('Permanently delete this screenshot from the message?')) return;
+                            try {
+                              await onDeleteMessagePhoto(msg.id);
+                            } catch (err) {
+                              setCompError(friendlyErrorMessage(err, 'Failed to delete photo.'));
+                            }
+                          }}
+                          className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition ${
+                            isMine
+                              ? 'bg-white/15 text-white hover:bg-white/25'
+                              : 'bg-mineral-error-bg text-mineral-error hover:bg-mineral-error/15'
+                          }`}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" /> Delete Photo
+                        </button>
+                      ) : null}
                     </div>
                   ) : null}
                 </div>

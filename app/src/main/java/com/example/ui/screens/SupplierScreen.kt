@@ -80,7 +80,8 @@ fun SupplierScreen(
     isExporting: Boolean = false,
     onExport: (ExportScope, ExportStatusFilter, ExportFormatChoice, String?, String?, (Result<List<ExportFileRecord>>) -> Unit) -> Unit = { _, _, _, _, _, _ -> },
     onOpenPurchaseInvoice: (Purchase) -> Unit = {},
-    onPayUnlinkedPurchase: (Purchase) -> Unit = {}
+    onPayUnlinkedPurchase: (Purchase) -> Unit = {},
+    onLoadOlderUnpaidBills: (supplierId: String, onDone: (Int) -> Unit) -> Unit = { _, cb -> cb(0) }
 ) {
     // 0: Pending Payables, 1: All Distributors, 2: Payments
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -646,7 +647,38 @@ fun SupplierScreen(
                     )
                 }
                 HorizontalDivider(color = OutlineSubtle)
-                Text("Purchase Bills (${suppPurchases.size})", style = MaterialTheme.typography.labelMedium, color = OnSurfaceVariant)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Purchase Bills (${suppPurchases.size})", style = MaterialTheme.typography.labelMedium, color = OnSurfaceVariant)
+                    if (hasDue) {
+                        var loadingOlder by remember(supp.id) { mutableStateOf(false) }
+                        var olderLoadedNote by remember(supp.id) { mutableStateOf<String?>(null) }
+                        TextButton(
+                            onClick = {
+                                if (!loadingOlder) {
+                                    loadingOlder = true
+                                    olderLoadedNote = null
+                                    onLoadOlderUnpaidBills(supp.id) { count ->
+                                        loadingOlder = false
+                                        olderLoadedNote = if (count > 0) "Synced $count unpaid" else "All synced"
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("supplier_load_older_unpaid_btn")
+                        ) {
+                            Text(
+                                olderLoadedNote ?: if (loadingOlder) "Loading..." else "Load Older Unpaid",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Primary
+                            )
+                        }
+                    }
+                }
                 if (suppPurchases.isEmpty()) {
                     Text("No bills yet", style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
                 } else {

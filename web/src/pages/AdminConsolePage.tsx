@@ -14,6 +14,7 @@ import {
   Save,
   Upload,
   Loader2,
+  Trash2,
 } from 'lucide-react';
 import {
   compressImageFileToBase64,
@@ -26,9 +27,14 @@ import {
 } from '../lib/security';
 import {
   approvePaymentProofAdmin,
+  clearAllReviewedScreenshotsAdmin,
+  clearPaymentProofScreenshotAdmin,
+  clearSupportMessagePhotoAdmin,
+  clearSupportThreadPhotosAdmin,
   extendStoreTrialAdmin,
   fetchAdminDashboardBundle,
   fetchAdminStoreDetail,
+  fetchReviewedPaymentProofsAdmin,
   getStoreDueSummary,
   markSupportReadByAdmin,
   recordManualSubscriptionPaymentAdmin,
@@ -88,6 +94,15 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
   const [pharmacies, setPharmacies] = useState<AdminPharmacySummary[]>([]);
   const [config, setConfig] = useState<SubscriptionConfig>(DEFAULT_SUBSCRIPTION_CONFIG);
   const [proofs, setProofs] = useState<PaymentProofRequest[]>([]);
+  const [proofCounts, setProofCounts] = useState<{ PENDING: number; APPROVED: number; REJECTED: number; ALL: number }>({
+    PENDING: 0,
+    APPROVED: -1,
+    REJECTED: -1,
+    ALL: -1,
+  });
+  const [loadedProofTabs, setLoadedProofTabs] = useState<Record<string, boolean>>({ PENDING: true });
+  const [loadingProofs, setLoadingProofs] = useState(false);
+  const [hasMoreProofs, setHasMoreProofs] = useState(false);
   const [payments, setPayments] = useState<SubscriptionPayment[]>([]);
   const [buckets, setBuckets] = useState<MonthlyRevenueBucket[]>([]);
 
@@ -131,7 +146,17 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
       setPharmacies(b.pharmacies);
       setConfig(b.config);
       setCfgForm(b.config);
-      setProofs(b.proofs);
+      setProofs((prev) => {
+        const reviewed = prev.filter((p) => p.status !== 'PENDING');
+        const map = new Map<string, PaymentProofRequest>();
+        for (const p of [...b.proofs, ...reviewed]) map.set(p.id, p);
+        return Array.from(map.values()).sort((a, c) => {
+          const ap = a.status === 'PENDING' ? 0 : 1;
+          const cp = c.status === 'PENDING' ? 0 : 1;
+          return ap !== cp ? ap - cp : c.submittedAt - a.submittedAt;
+        });
+      });
+      setProofCounts(b.proofCounts);
       setPayments(b.payments);
       setStats(b.stats);
       setBuckets(b.buckets);
@@ -139,6 +164,68 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
       onNotify(friendlyErrorMessage(err, 'Failed to load admin telemetry.'), true);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const loadProofTab = async (status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'ALL', loadMore = false) => {
+    if (loadingProofs) return;
+    setLoadingProofs(true);
+    try {
+      const pool = status === 'ALL' ? proofs : proofs.filter((p) => p.status === status);
+      const beforeSubmittedAtMs = loadMore && pool.length > 0 ? Math.min(...pool.map((p) => p.submittedAt)) : undefined;
+      const fetched = await fetchReviewedPaymentProofsAdmin({ status, beforeSubmittedAtMs, limitCount: 30 });
+      setProofs((prev) => {
+        const map = new Map<string, PaymentProofRequest>();
+        for (const p of [...prev, ...fetched]) map.set(p.id, p);
+        return Array.from(map.values()).sort((a, c) => {
+          const ap = a.status === 'PENDING' ? 0 : 1;
+          const cp = c.status === 'PENDING' ? 0 : 1;
+          return ap !== cp ? ap - cp : c.submittedAt - a.submittedAt;
+        });
+      });
+      setLoadedProofTabs((prev) => ({ ...prev, [status]: true }));
+      setHasMoreProofs(fetched.length >= 30);
+    } catch (err) {
+      onNotify(friendlyErrorMessage(err, 'Failed to load payment proofs.'), true);
+    } finally {
+      setLoadingProofs(false);
+    }
+  };
+
+  const handleSelectProofFilter = (status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'ALL') => {
+    setProofFilter(status);
+    if (status !== 'PENDING' && !loadedProofTabs[status]) {
+      loadProofTab(status, false);
+    }
+  };
+
+  const handleDeleteProofScreenshot = async (proof: PaymentProofRequest) => {
+    if (actionBusy) return;
+    if (!window.confirm(`Permanently delete the payment screenshot for ${proof.storeName}? Amount and UTR stay intact.`)) return;
+    setActionBusy(true);
+    try {
+      await clearPaymentProofScreenshotAdmin(proof.id);
+      setProofs((prev) => prev.map((item) => (item.id === proof.id ? { ...item, screenshotBase64: '' } : item)));
+      onNotify('Payment screenshot permanently deleted.');
+    } catch (err) {
+      onNotify(friendlyErrorMessage(err, 'Failed to delete screenshot.'), true);
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleClearAllReviewedScreenshots = async () => {
+    if (actionBusy) return;
+    if (!window.confirm('Permanently delete screenshots from Approved & Rejected proofs (up to 100 per status)? Pending proofs, amounts, and UTRs stay untouched.')) return;
+    setActionBusy(true);
+    try {
+      const count = await clearAllReviewedScreenshotsAdmin();
+      setProofs((prev) => prev.map((item) => (item.status !== 'PENDING' ? { ...item, screenshotBase64: '' } : item)));
+      onNotify(count > 0 ? `Deleted ${count} reviewed payment screenshot(s).` : 'No reviewed screenshots left to delete.');
+    } catch (err) {
+      onNotify(friendlyErrorMessage(err, 'Failed to clear reviewed screenshots.'), true);
+    } finally {
+      setActionBusy(false);
     }
   };
 
@@ -336,7 +423,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
                   onClick={() => onSelectTab('proofs')}
                   className="rounded-xl bg-white px-3 py-2 font-extrabold text-mineral-primary-dark hover:bg-mineral-primary-container"
                 >
-                  {proofs.filter((p) => p.status === 'PENDING').length} Pending Proofs
+                  {proofCounts.PENDING >= 0 ? proofCounts.PENDING : proofs.filter((p) => p.status === 'PENDING').length} Pending Proofs
                 </button>
                 <button
                   type="button"
@@ -587,6 +674,15 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
                     <Upload className="h-4 w-4 text-mineral-primary" /> Upload New QR
                     <input type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={handleQrUpload} />
                   </label>
+                  {cfgForm.qrImageBase64 ? (
+                    <button
+                      type="button"
+                      onClick={() => setCfgForm((prev) => ({ ...prev, qrImageBase64: '' }))}
+                      className={`${secondaryBtnClass} text-mineral-error`}
+                    >
+                      <Trash2 className="h-4 w-4" /> Remove QR
+                    </button>
+                  ) : null}
                 </div>
               </div>
               <button type="submit" disabled={savingCfg} className={`${primaryBtnClass} w-full`}>
@@ -597,18 +693,40 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
           </MineralCard>
 
           <div className="xl:col-span-7 space-y-3">
-            <div className="flex flex-wrap gap-1.5">
-              {(['PENDING', 'APPROVED', 'REJECTED', 'ALL'] as const).map((f) => (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-1.5">
+                {(['PENDING', 'APPROVED', 'REJECTED', 'ALL'] as const).map((f) => {
+                  const val = proofCounts[f];
+                  const label = val >= 0 ? String(val) : '—';
+                  return (
+                    <button
+                      key={f}
+                      type="button"
+                      onClick={() => handleSelectProofFilter(f)}
+                      className={proofFilter === f ? primaryBtnClass : secondaryBtnClass}
+                    >
+                      {f} ({label})
+                    </button>
+                  );
+                })}
+              </div>
+              {proofFilter !== 'PENDING' ? (
                 <button
-                  key={f}
                   type="button"
-                  onClick={() => setProofFilter(f)}
-                  className={proofFilter === f ? primaryBtnClass : secondaryBtnClass}
+                  disabled={actionBusy}
+                  onClick={handleClearAllReviewedScreenshots}
+                  className={`${secondaryBtnClass} text-mineral-error`}
                 >
-                  {f} ({f === 'ALL' ? proofs.length : proofs.filter((p) => p.status === f).length})
+                  <Trash2 className="h-4 w-4" /> Clear Reviewed Screenshots
                 </button>
-              ))}
+              ) : null}
             </div>
+
+            {loadingProofs ? (
+              <div className="flex items-center gap-2 text-xs text-mineral-muted py-2">
+                <Loader2 className="h-4 w-4 animate-spin text-mineral-primary" /> Loading proofs...
+              </div>
+            ) : null}
 
             {filteredProofs.map((p) => (
               <MineralCard key={p.id} className="p-4 flex flex-wrap items-start justify-between gap-4">
@@ -647,22 +765,54 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
                         <XCircle className="h-4 w-4" /> Reject
                       </button>
                     </div>
-                  ) : null}
+                  ) : p.screenshotBase64 ? (
+                    <div className="pt-2">
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        onClick={() => handleDeleteProofScreenshot(p)}
+                        className={`${secondaryBtnClass} text-mineral-error`}
+                      >
+                        <Trash2 className="h-4 w-4" /> Delete Screenshot
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="pt-1">
+                      <StatusBadge label="Screenshot deleted" tone="neutral" />
+                    </div>
+                  )}
                 </div>
 
-                <SafeImageThumbnail
-                  base64={p.screenshotBase64}
-                  alt="Payment proof"
-                  className="h-28 w-28 rounded-xl border border-mineral-outline object-cover"
-                  onZoom={onZoomImage}
-                />
+                {p.screenshotBase64 ? (
+                  <SafeImageThumbnail
+                    base64={p.screenshotBase64}
+                    alt="Payment proof"
+                    className="h-28 w-28 rounded-xl border border-mineral-outline object-cover"
+                    onZoom={onZoomImage}
+                  />
+                ) : (
+                  <div className="flex h-28 w-28 items-center justify-center rounded-xl border border-dashed border-mineral-outline bg-mineral-well text-[11px] font-semibold text-mineral-muted">
+                    Deleted
+                  </div>
+                )}
               </MineralCard>
             ))}
 
-            {filteredProofs.length === 0 ? (
+            {filteredProofs.length === 0 && !loadingProofs ? (
               <MineralCard className="p-8 text-center text-xs text-mineral-muted">
                 No payment proofs in this view.
               </MineralCard>
+            ) : null}
+
+            {proofFilter !== 'PENDING' && hasMoreProofs ? (
+              <button
+                type="button"
+                disabled={loadingProofs}
+                onClick={() => loadProofTab(proofFilter, true)}
+                className={`${secondaryBtnClass} w-full justify-center`}
+              >
+                {loadingProofs ? 'Loading...' : 'Load Older Proofs'}
+              </button>
             ) : null}
           </div>
         </div>
@@ -809,6 +959,14 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
                   sendAdminSupportReply({ tenantId: activeChatTenantId, text, imageBase64: img })
                 }
                 onToggleStatus={(newStatus) => toggleSupportStatusAdmin(activeChatTenantId, newStatus)}
+                onDeleteMessagePhoto={async (msgId) => {
+                  await clearSupportMessagePhotoAdmin(activeChatTenantId, msgId);
+                  onNotify('Support photo permanently deleted.');
+                }}
+                onClearThreadPhotos={async () => {
+                  const count = await clearSupportThreadPhotosAdmin(activeChatTenantId);
+                  onNotify(count > 0 ? `Deleted ${count} photo(s) from this chat.` : 'No photos left in this chat.');
+                }}
               />
             ) : (
               <MineralCard className="h-[620px] flex items-center justify-center p-8 text-sm text-mineral-muted">

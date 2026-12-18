@@ -15,8 +15,13 @@ import { formatINR, friendlyErrorMessage } from './lib/security';
 import { mapMembership, mapTenant } from './services/mappers';
 import {
   checkIsPlatformAdmin,
+  fetchOlderPurchases,
+  fetchOlderSales,
+  fetchUnpaidPurchasesForSupplier,
+  fetchUnpaidSalesForCustomer,
   recordCustomerPaymentTx,
   recordSupplierPaymentTx,
+  subscribeAuditLogs,
   subscribeStoreData,
   subscribeStoreSupport,
   subscribeSubscriptionConfig,
@@ -105,6 +110,15 @@ export function App() {
   const [supplierPayments, setSupplierPayments] = useState<SupplierPayment[]>([]);
   const [salesReturns, setSalesReturns] = useState<SalesReturn[]>([]);
   const [purchaseReturns, setPurchaseReturns] = useState<PurchaseReturn[]>([]);
+
+  const [olderSales, setOlderSales] = useState<Sale[]>([]);
+  const [olderPurchases, setOlderPurchases] = useState<Purchase[]>([]);
+  const [hasMoreOlderSales, setHasMoreOlderSales] = useState(true);
+  const [hasMoreOlderPurchases, setHasMoreOlderPurchases] = useState(true);
+  const [loadingOlderSales, setLoadingOlderSales] = useState(false);
+  const [loadingOlderPurchases, setLoadingOlderPurchases] = useState(false);
+  const [auditTabActive, setAuditTabActive] = useState(false);
+  const [loadingAuditLogs, setLoadingAuditLogs] = useState(false);
 
   const [subscriptionConfig, setSubscriptionConfig] = useState<SubscriptionConfig>(DEFAULT_SUBSCRIPTION_CONFIG);
   const [tenantProofs, setTenantProofs] = useState<PaymentProofRequest[]>([]);
@@ -227,6 +241,11 @@ export function App() {
     setSupplierPayments([]);
     setSalesReturns([]);
     setPurchaseReturns([]);
+    setOlderSales([]);
+    setOlderPurchases([]);
+    setHasMoreOlderSales(true);
+    setHasMoreOlderPurchases(true);
+    setAuditTabActive(false);
     setTenantProofs([]);
     setSupportThread(null);
     setSupportMessages([]);
@@ -366,13 +385,23 @@ export function App() {
   const activeTenantId = authState.kind === 'AUTHENTICATED' ? authState.tenant.tenantId : '';
   useEffect(() => {
     if (!activeTenantId) return;
+    setOlderSales([]);
+    setOlderPurchases([]);
+    setHasMoreOlderSales(true);
+    setHasMoreOlderPurchases(true);
     const unsub = subscribeStoreData(
       activeTenantId,
       {
         onProducts: setProducts,
         onBatches: setBatches,
-        onSales: setSales,
-        onPurchases: setPurchases,
+        onSales: (live) => {
+          setSales(live);
+          setHasMoreOlderSales((prev) => (olderSales.length === 0 ? live.length >= 300 : prev));
+        },
+        onPurchases: (live) => {
+          setPurchases(live);
+          setHasMoreOlderPurchases((prev) => (olderPurchases.length === 0 ? live.length >= 300 : prev));
+        },
         onCustomers: setCustomers,
         onSuppliers: setSuppliers,
         onStaff: setStaff,
@@ -386,7 +415,125 @@ export function App() {
       (err) => notify(friendlyErrorMessage(err), true),
     );
     return () => unsub();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTenantId, notify]);
+
+  // Lazy-subscribe audit_logs only when Settings → Audit tab is active.
+  useEffect(() => {
+    if (!activeTenantId || !auditTabActive) return;
+    setLoadingAuditLogs(true);
+    const unsub = subscribeAuditLogs(
+      activeTenantId,
+      (logs) => {
+        setAuditLogs(logs);
+        setLoadingAuditLogs(false);
+      },
+      (err) => {
+        setLoadingAuditLogs(false);
+        notify(friendlyErrorMessage(err), true);
+      },
+      100,
+    );
+    return () => unsub();
+  }, [activeTenantId, auditTabActive, notify]);
+
+  const mergedSales = useMemo(() => {
+    if (olderSales.length === 0) return sales;
+    const map = new Map<string, Sale>();
+    for (const s of sales) map.set(s.id, s);
+    for (const s of olderSales) {
+      if (!map.has(s.id)) map.set(s.id, s);
+    }
+    return Array.from(map.values()).sort((a, b) => b.timestamp - a.timestamp);
+  }, [olderSales, sales]);
+
+  const mergedPurchases = useMemo(() => {
+    if (olderPurchases.length === 0) return purchases;
+    const map = new Map<string, Purchase>();
+    for (const p of purchases) map.set(p.id, p);
+    for (const p of olderPurchases) {
+      if (!map.has(p.id)) map.set(p.id, p);
+    }
+    return Array.from(map.values()).sort((a, b) => b.timestamp - a.timestamp);
+  }, [olderPurchases, purchases]);
+
+  const handleLoadOlderSales = useCallback(async () => {
+    if (!activeTenantId || loadingOlderSales || !hasMoreOlderSales) return;
+    setLoadingOlderSales(true);
+    try {
+      const oldestTs = mergedSales.reduce(
+        (min, s) => (s.timestamp > 0 && s.timestamp < min ? s.timestamp : min),
+        mergedSales[0]?.timestamp || 0,
+      );
+      const fetched = await fetchOlderSales(activeTenantId, oldestTs, 300);
+      setOlderSales((prev) => {
+        const seen = new Set([...sales.map((s) => s.id), ...prev.map((s) => s.id)]);
+        const added = fetched.filter((s) => !seen.has(s.id));
+        setHasMoreOlderSales(fetched.length >= 300 && added.length > 0);
+        return added.length > 0 ? [...prev, ...added] : prev;
+      });
+    } catch (err) {
+      notify(friendlyErrorMessage(err), true);
+    } finally {
+      setLoadingOlderSales(false);
+    }
+  }, [activeTenantId, hasMoreOlderSales, loadingOlderSales, mergedSales, notify, sales]);
+
+  const handleLoadOlderPurchases = useCallback(async () => {
+    if (!activeTenantId || loadingOlderPurchases || !hasMoreOlderPurchases) return;
+    setLoadingOlderPurchases(true);
+    try {
+      const oldestTs = mergedPurchases.reduce(
+        (min, p) => (p.timestamp > 0 && p.timestamp < min ? p.timestamp : min),
+        mergedPurchases[0]?.timestamp || 0,
+      );
+      const fetched = await fetchOlderPurchases(activeTenantId, oldestTs, 300);
+      setOlderPurchases((prev) => {
+        const seen = new Set([...purchases.map((p) => p.id), ...prev.map((p) => p.id)]);
+        const added = fetched.filter((p) => !seen.has(p.id));
+        setHasMoreOlderPurchases(fetched.length >= 300 && added.length > 0);
+        return added.length > 0 ? [...prev, ...added] : prev;
+      });
+    } catch (err) {
+      notify(friendlyErrorMessage(err), true);
+    } finally {
+      setLoadingOlderPurchases(false);
+    }
+  }, [activeTenantId, hasMoreOlderPurchases, loadingOlderPurchases, mergedPurchases, notify, purchases]);
+
+  const handleLoadUnpaidForCustomer = useCallback(
+    async (customerId: string): Promise<number> => {
+      if (!activeTenantId || !customerId) return 0;
+      const list = await fetchUnpaidSalesForCustomer(activeTenantId, customerId, 200);
+      if (list.length > 0) {
+        setOlderSales((prev) => {
+          const map = new Map<string, Sale>();
+          for (const s of prev) map.set(s.id, s);
+          for (const s of list) map.set(s.id, s);
+          return Array.from(map.values());
+        });
+      }
+      return list.length;
+    },
+    [activeTenantId],
+  );
+
+  const handleLoadUnpaidForSupplier = useCallback(
+    async (supplierId: string): Promise<number> => {
+      if (!activeTenantId || !supplierId) return 0;
+      const list = await fetchUnpaidPurchasesForSupplier(activeTenantId, supplierId, 200);
+      if (list.length > 0) {
+        setOlderPurchases((prev) => {
+          const map = new Map<string, Purchase>();
+          for (const p of prev) map.set(p.id, p);
+          for (const p of list) map.set(p.id, p);
+          return Array.from(map.values());
+        });
+      }
+      return list.length;
+    },
+    [activeTenantId],
+  );
 
   // Subscribe to Admin Support Threads when Platform Admin
   const isAdminUser =
@@ -745,9 +892,10 @@ export function App() {
             tenantId={tenant.tenantId}
             customers={customers}
             payments={customerPayments}
-            sales={sales}
+            sales={mergedSales}
             onOpenSaleInvoice={openSaleInvoice}
             onCollectUnlinkedSale={openSettleSale}
+            onLoadOlderUnpaidBills={handleLoadUnpaidForCustomer}
             onNotify={notify}
           />
         ) : null}
@@ -757,9 +905,10 @@ export function App() {
             tenantId={tenant.tenantId}
             suppliers={suppliers}
             payments={supplierPayments}
-            purchases={purchases}
+            purchases={mergedPurchases}
             onOpenPurchaseInvoice={openPurchaseInvoice}
             onPayUnlinkedPurchase={openSettlePurchase}
+            onLoadOlderUnpaidBills={handleLoadUnpaidForSupplier}
             onNotify={notify}
           />
         ) : null}
@@ -767,8 +916,8 @@ export function App() {
         {storeTab === 'returns' ? (
           <ReturnsPage
             tenantId={tenant.tenantId}
-            sales={sales}
-            purchases={purchases}
+            sales={mergedSales}
+            purchases={mergedPurchases}
             salesReturns={salesReturns}
             purchaseReturns={purchaseReturns}
             onNotify={notify}
@@ -779,12 +928,18 @@ export function App() {
           <ReportsPage
             settings={settings}
             products={products}
-            sales={sales}
-            purchases={purchases}
+            sales={mergedSales}
+            purchases={mergedPurchases}
             onOpenSaleInvoice={openSaleInvoice}
             onOpenPurchaseInvoice={openPurchaseInvoice}
             onCollectSaleDue={openSettleSale}
             onPayPurchaseUdhar={openSettlePurchase}
+            hasMoreOlderSales={hasMoreOlderSales}
+            isLoadingOlderSales={loadingOlderSales}
+            onLoadOlderSales={handleLoadOlderSales}
+            hasMoreOlderPurchases={hasMoreOlderPurchases}
+            isLoadingOlderPurchases={loadingOlderPurchases}
+            onLoadOlderPurchases={handleLoadOlderPurchases}
           />
         ) : null}
 
@@ -803,6 +958,8 @@ export function App() {
             onZoomImage={setZoomSrc}
             onNotify={notify}
             onOpenSupportTab={() => setStoreTab('support')}
+            isLoadingAuditLogs={loadingAuditLogs}
+            onAuditTabToggle={setAuditTabActive}
           />
         ) : null}
       </SidebarLayout>

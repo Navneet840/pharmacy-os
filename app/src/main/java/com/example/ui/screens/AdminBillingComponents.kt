@@ -199,9 +199,11 @@ fun AdminBillingQrConfigSheet(
                                     onClick = { qrBase64 = "" },
                                     shape = RoundedCornerShape(10.dp),
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("admin_remove_qr_button")
                                 ) {
-                                    Text("Reset", style = MaterialTheme.typography.labelMedium)
+                                    Text("Remove QR", style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                         }
@@ -311,10 +313,12 @@ fun AdminPaymentProofCard(
     proof: PaymentProofRequest,
     isActionLoading: Boolean,
     onApprove: () -> Unit,
-    onReject: () -> Unit
+    onReject: () -> Unit,
+    onDeleteScreenshot: (() -> Unit)? = null
 ) {
     val timeFmt = remember { SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()) }
     var showFullScreenshot by remember { mutableStateOf(false) }
+    var confirmDeleteScreenshot by remember { mutableStateOf(false) }
 
     val (badgeBg, badgeTint, badgeText) = when (proof.status) {
         "PENDING" -> Triple(WarningBg, Warning, "Pending Approval")
@@ -410,6 +414,33 @@ fun AdminPaymentProofCard(
                                 )
                             }
                         }
+                    } else {
+                        Surface(
+                            color = SurfaceVariant,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, Outline),
+                            modifier = Modifier.size(82.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxSize().padding(6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.ImageNotSupported,
+                                    contentDescription = "Screenshot deleted",
+                                    tint = OnSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "Deleted",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = OnSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
 
                     Column(
@@ -459,19 +490,27 @@ fun AdminPaymentProofCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedButton(
-                    onClick = {
-                        FeedbackEngine.tap()
-                        showFullScreenshot = true
-                    },
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .testTag("admin_zoom_proof_${proof.id}")
-                ) {
-                    Icon(Icons.Outlined.ZoomIn, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("View HD", style = MaterialTheme.typography.labelMedium)
+                if (proof.screenshotBase64.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = {
+                            FeedbackEngine.tap()
+                            showFullScreenshot = true
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("admin_zoom_proof_${proof.id}")
+                    ) {
+                        Icon(Icons.Outlined.ZoomIn, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("View HD", style = MaterialTheme.typography.labelMedium)
+                    }
+                } else {
+                    PharmacyBadgePill(
+                        text = "Screenshot deleted",
+                        containerColor = SurfaceVariant,
+                        contentColor = OnSurfaceVariant
+                    )
                 }
 
                 if (proof.status == "PENDING") {
@@ -508,6 +547,24 @@ fun AdminPaymentProofCard(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Approve (+${proof.periodDays}d)", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                     }
+                } else if (proof.screenshotBase64.isNotBlank() && onDeleteScreenshot != null) {
+                    OutlinedButton(
+                        onClick = {
+                            FeedbackEngine.tick()
+                            confirmDeleteScreenshot = true
+                        },
+                        enabled = !isActionLoading,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Error),
+                        border = BorderStroke(1.dp, Error.copy(alpha = 0.5f)),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("admin_delete_proof_screenshot_${proof.id}")
+                    ) {
+                        Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Delete Screenshot", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
         }
@@ -519,6 +576,30 @@ fun AdminPaymentProofCard(
             subtitle = "${proof.submittedByEmail} • ${timeFmt.format(Date(proof.submittedAt))}",
             imageBase64 = proof.screenshotBase64,
             onDismiss = { showFullScreenshot = false }
+        )
+    }
+
+    if (confirmDeleteScreenshot) {
+        MinimalDialog(
+            title = "Delete Payment Screenshot?",
+            subtitle = "Permanently remove the image for ${proof.storeName} (₹${"%,.0f".format(proof.amount)}). Payment record and UTR stay intact.",
+            icon = Icons.Outlined.DeleteOutline,
+            iconTint = Error,
+            iconBackground = ErrorBg,
+            onDismiss = { confirmDeleteScreenshot = false },
+            actions = {
+                MinimalActionRow(
+                    primaryLabel = "Delete",
+                    primaryDestructive = true,
+                    primaryLoading = isActionLoading,
+                    onPrimary = {
+                        onDeleteScreenshot?.invoke()
+                        confirmDeleteScreenshot = false
+                    },
+                    onSecondary = { confirmDeleteScreenshot = false },
+                    primaryTestTag = "admin_confirm_delete_proof_screenshot_btn"
+                )
+            }
         )
     }
 }

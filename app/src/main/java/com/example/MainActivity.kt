@@ -99,6 +99,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        com.example.util.AppCheckInitializer.installIfEnabled(applicationContext)
         val openRenewalInitially = intent?.getBooleanExtra("OPEN_RENEWAL_SHEET", false) == true
         setContent {
             AppTheme {
@@ -547,6 +548,11 @@ fun MainAppContent(
     val supplierPayments by pharmacyViewModel.supplierPayments.collectAsStateWithLifecycle()
     val exportArchive by pharmacyViewModel.exportArchive.collectAsStateWithLifecycle()
     val isExporting by pharmacyViewModel.isExporting.collectAsStateWithLifecycle()
+    val isLoadingOlderSales by pharmacyViewModel.isLoadingOlderSales.collectAsStateWithLifecycle()
+    val hasMoreOlderSales by pharmacyViewModel.hasMoreOlderSales.collectAsStateWithLifecycle()
+    val isLoadingOlderPurchases by pharmacyViewModel.isLoadingOlderPurchases.collectAsStateWithLifecycle()
+    val hasMoreOlderPurchases by pharmacyViewModel.hasMoreOlderPurchases.collectAsStateWithLifecycle()
+    val isLoadingAuditLogs by pharmacyViewModel.isLoadingAuditLogs.collectAsStateWithLifecycle()
     val adminUiState by adminViewModel.uiState.collectAsStateWithLifecycle()
 
     val activeAlerts by pharmacyViewModel.activeAlerts.collectAsStateWithLifecycle()
@@ -978,6 +984,9 @@ fun MainAppContent(
                                         accountTotalDue = due
                                     )
                                 }
+                            },
+                            onLoadOlderUnpaidBills = { custId, onDone ->
+                                pharmacyViewModel.loadUnpaidSalesForCustomer(custId, onDone)
                             }
                         )
                     }
@@ -1021,6 +1030,9 @@ fun MainAppContent(
                                     partyName = p.supplierName.ifBlank { "General Supplier" },
                                     outstanding = p.outstanding
                                 )
+                            },
+                            onLoadOlderUnpaidBills = { suppId, onDone ->
+                                pharmacyViewModel.loadUnpaidPurchasesForSupplier(suppId, onDone)
                             }
                         )
                     }
@@ -1109,7 +1121,13 @@ fun MainAppContent(
                                     partyName = p.supplierName.ifBlank { "General Supplier" },
                                     outstanding = p.outstanding
                                 )
-                            }
+                            },
+                            hasMoreOlderSales = hasMoreOlderSales,
+                            isLoadingOlderSales = isLoadingOlderSales,
+                            onLoadOlderSales = { pharmacyViewModel.loadOlderSales() },
+                            hasMoreOlderPurchases = hasMoreOlderPurchases,
+                            isLoadingOlderPurchases = isLoadingOlderPurchases,
+                            onLoadOlderPurchases = { pharmacyViewModel.loadOlderPurchases() }
                         )
                     }
 
@@ -1152,7 +1170,10 @@ fun MainAppContent(
                             onOpenSupportChat = { showStoreSupportChat = true },
                             onSignOut = onSignOut,
                             onNavigateBack = { navController.popBackStack() },
-                            onClearMutationState = { pharmacyViewModel.clearMutationState() }
+                            onClearMutationState = { pharmacyViewModel.clearMutationState() },
+                            isLoadingAuditLogs = isLoadingAuditLogs,
+                            onAuditTabOpened = { pharmacyViewModel.startAuditLogsListening() },
+                            onAuditTabClosed = { pharmacyViewModel.stopAuditLogsListening() }
                         )
                     }
 
@@ -1176,6 +1197,15 @@ fun MainAppContent(
                             onRejectProof = { proof, reason ->
                                 adminViewModel.rejectPaymentProof(proof, reason)
                             },
+                            onLoadMoreProofs = {
+                                adminViewModel.loadProofTab(adminUiState.proofStatusFilter, loadMore = true)
+                            },
+                            onDeleteProofScreenshot = { proofId ->
+                                adminViewModel.deleteProofScreenshot(proofId)
+                            },
+                            onClearAllReviewedScreenshots = {
+                                adminViewModel.clearAllReviewedScreenshots()
+                            },
                             onSelectTab = { adminViewModel.selectTab(it) },
                             onSelectFilter = { adminViewModel.setFilter(it) },
                             onSelectStoreSort = { adminViewModel.setStoreSort(it) },
@@ -1192,6 +1222,12 @@ fun MainAppContent(
                             },
                             onToggleSupportStatus = { tid, newStatus ->
                                 adminViewModel.toggleSupportThreadStatus(tid, newStatus)
+                            },
+                            onDeleteSupportMessagePhoto = { tid, msgId ->
+                                adminViewModel.deleteSupportMessagePhoto(tid, msgId)
+                            },
+                            onClearSupportThreadPhotos = { tid ->
+                                adminViewModel.clearSupportThreadPhotos(tid)
                             },
                             onClearSupportError = { adminViewModel.clearSupportError() },
                             onExportReport = { ctx, tab, fmt -> adminViewModel.exportAdminReport(ctx, tab, fmt) },

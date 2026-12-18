@@ -17,6 +17,7 @@ import {
   persistentMultipleTabManager,
   type Firestore,
 } from 'firebase/firestore';
+import { initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check';
 
 const RUNTIME_CONFIG_STORAGE_KEY = 'pharmacyos_web_fb_cfg_v1';
 const LOCKED_PROJECT_ID = 'pharmacyos-7955d';
@@ -129,6 +130,22 @@ let dbInstance: Firestore | null = null;
 
 if (isFirebaseConfigured) {
   appInstance = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
+  const appCheckSiteKey = cleanEnvVal(import.meta.env.VITE_FIREBASE_APPCHECK_SITE_KEY);
+  if (appCheckSiteKey && typeof window !== 'undefined') {
+    const debugToken = cleanEnvVal(import.meta.env.VITE_FIREBASE_APPCHECK_DEBUG_TOKEN);
+    if (debugToken) {
+      (self as unknown as Record<string, unknown>).FIREBASE_APPCHECK_DEBUG_TOKEN =
+        debugToken === 'true' ? true : debugToken;
+    }
+    try {
+      initializeAppCheck(appInstance, {
+        provider: new ReCaptchaV3Provider(appCheckSiteKey),
+        isTokenAutoRefreshEnabled: true,
+      });
+    } catch {
+      // Keep Monitor-mode rollouts non-blocking if App Check is blocked by browser extensions
+    }
+  }
   authInstance = getAuth(appInstance);
   setPersistence(authInstance, browserLocalPersistence).catch(() => {
     // Fallback silently to default persistence if restricted by browser privacy mode

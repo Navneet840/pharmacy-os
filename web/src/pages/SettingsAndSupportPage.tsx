@@ -45,6 +45,8 @@ interface SettingsAndSupportPageProps {
   onZoomImage: (src: string) => void;
   onNotify: (msg: string, isError?: boolean) => void;
   onOpenSupportTab: () => void;
+  isLoadingAuditLogs?: boolean;
+  onAuditTabToggle?: (active: boolean) => void;
 }
 
 export const SettingsAndSupportPage: React.FC<SettingsAndSupportPageProps> = ({
@@ -61,8 +63,18 @@ export const SettingsAndSupportPage: React.FC<SettingsAndSupportPageProps> = ({
   onZoomImage,
   onNotify,
   onOpenSupportTab,
+  isLoadingAuditLogs = false,
+  onAuditTabToggle,
 }) => {
   const [subTab, setSubTab] = useState<'general' | 'staff' | 'plan' | 'audit'>('general');
+
+  useEffect(() => {
+    const active = mode === 'settings' && subTab === 'audit';
+    onAuditTabToggle?.(active);
+    return () => {
+      if (active) onAuditTabToggle?.(false);
+    };
+  }, [mode, onAuditTabToggle, subTab]);
   const [form, setForm] = useState<StoreSettings>(settings);
   const [saving, setSaving] = useState(false);
 
@@ -480,18 +492,24 @@ export const SettingsAndSupportPage: React.FC<SettingsAndSupportPageProps> = ({
         <MineralCard className="p-5 space-y-2.5">
           <div className="flex items-center gap-2 mb-2">
             <Shield className="h-4 w-4 text-mineral-primary" />
-            <h3 className="text-sm font-extrabold text-mineral-ink">Tamper-Protected Store Activity Audit Log</h3>
+            <h3 className="text-sm font-extrabold text-mineral-ink">Tamper-Protected Store Activity Audit Log (Latest 100)</h3>
           </div>
-          {auditLogs.map((log) => (
-            <div key={log.id} className="rounded-xl border border-mineral-outline-subtle bg-mineral-well/65 p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <StatusBadge label={log.action} tone="neutral" />
-                <span className="text-[11px] text-mineral-muted">{formatDateTime(log.timestamp)}</span>
+          {isLoadingAuditLogs && auditLogs.length === 0 ? (
+            <div className="py-6 text-center text-xs font-semibold text-mineral-muted">Loading latest activity logs…</div>
+          ) : auditLogs.length === 0 ? (
+            <div className="py-6 text-center text-xs text-mineral-muted">No activity records yet.</div>
+          ) : (
+            auditLogs.map((log) => (
+              <div key={log.id} className="rounded-xl border border-mineral-outline-subtle bg-mineral-well/65 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <StatusBadge label={log.action} tone="neutral" />
+                  <span className="text-[11px] text-mineral-muted">{formatDateTime(log.timestamp)}</span>
+                </div>
+                <div className="mt-1 text-xs font-semibold text-mineral-ink">{log.details}</div>
+                <div className="text-[11px] text-mineral-muted mt-0.5">Actor: {log.actorEmail || log.actorUid}</div>
               </div>
-              <div className="mt-1 text-xs font-semibold text-mineral-ink">{log.details}</div>
-              <div className="text-[11px] text-mineral-muted mt-0.5">Actor: {log.actorEmail || log.actorUid}</div>
-            </div>
-          ))}
+            ))
+          )}
         </MineralCard>
       ) : null}
     </div>

@@ -182,6 +182,12 @@ export const ReportsPage: React.FC<{
   onOpenPurchaseInvoice: (purchase: Purchase) => void;
   onCollectSaleDue?: (sale: Sale) => void;
   onPayPurchaseUdhar?: (purchase: Purchase) => void;
+  hasMoreOlderSales?: boolean;
+  isLoadingOlderSales?: boolean;
+  onLoadOlderSales?: () => void;
+  hasMoreOlderPurchases?: boolean;
+  isLoadingOlderPurchases?: boolean;
+  onLoadOlderPurchases?: () => void;
 }> = ({
   settings,
   products,
@@ -191,6 +197,12 @@ export const ReportsPage: React.FC<{
   onOpenPurchaseInvoice,
   onCollectSaleDue,
   onPayPurchaseUdhar,
+  hasMoreOlderSales = false,
+  isLoadingOlderSales = false,
+  onLoadOlderSales,
+  hasMoreOlderPurchases = false,
+  isLoadingOlderPurchases = false,
+  onLoadOlderPurchases,
 }) => {
   const [subTab, setSubTab] = useState<'gstr' | 'sales' | 'purchases'>('gstr');
 
@@ -507,6 +519,36 @@ export const ReportsPage: React.FC<{
           </table>
         </MineralCard>
       )}
+
+      {(hasMoreOlderSales || hasMoreOlderPurchases || isLoadingOlderSales || isLoadingOlderPurchases) ? (
+        <MineralCard className="p-4 flex flex-wrap items-center justify-between gap-3 bg-mineral-well/60">
+          <div className="text-xs font-medium text-mineral-muted">
+            Showing {sales.length} sales &amp; {purchases.length} purchases (live window loads latest 300).
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {(hasMoreOlderSales || isLoadingOlderSales) && onLoadOlderSales ? (
+              <button
+                type="button"
+                disabled={isLoadingOlderSales}
+                onClick={onLoadOlderSales}
+                className={secondaryBtnClass}
+              >
+                {isLoadingOlderSales ? 'Loading…' : 'Load Older Sales'}
+              </button>
+            ) : null}
+            {(hasMoreOlderPurchases || isLoadingOlderPurchases) && onLoadOlderPurchases ? (
+              <button
+                type="button"
+                disabled={isLoadingOlderPurchases}
+                onClick={onLoadOlderPurchases}
+                className={secondaryBtnClass}
+              >
+                {isLoadingOlderPurchases ? 'Loading…' : 'Load Older Purchases'}
+              </button>
+            ) : null}
+          </div>
+        </MineralCard>
+      ) : null}
     </div>
   );
 };

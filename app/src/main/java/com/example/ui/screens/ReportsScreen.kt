@@ -69,7 +69,13 @@ fun ReportsScreen(
     onOpenSaleInvoice: (Sale) -> Unit = {},
     onOpenPurchaseInvoice: (Purchase) -> Unit = {},
     onCollectSaleDue: (Sale) -> Unit = {},
-    onPayPurchaseUdhar: (Purchase) -> Unit = {}
+    onPayPurchaseUdhar: (Purchase) -> Unit = {},
+    hasMoreOlderSales: Boolean = false,
+    isLoadingOlderSales: Boolean = false,
+    onLoadOlderSales: () -> Unit = {},
+    hasMoreOlderPurchases: Boolean = false,
+    isLoadingOlderPurchases: Boolean = false,
+    onLoadOlderPurchases: () -> Unit = {}
 ) {
     // 0: Financial Overview, 1: Exports & Files
     var mainTab by remember { mutableIntStateOf(0) }
@@ -696,6 +702,63 @@ fun ReportsScreen(
                                                         Text("Invoice", style = MaterialTheme.typography.labelMedium)
                                                     }
                                                 }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (hasMoreOlderSales || hasMoreOlderPurchases || isLoadingOlderSales || isLoadingOlderPurchases) {
+                        item {
+                            PharmacyWellCard {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        "Loaded ${sales.size} sales & ${purchases.size} purchases (live window shows latest 300).",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = OnSurfaceVariant
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (hasMoreOlderSales || isLoadingOlderSales) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    FeedbackEngine.tap()
+                                                    onLoadOlderSales()
+                                                },
+                                                enabled = !isLoadingOlderSales,
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier
+                                                    .defaultMinSize(minHeight = 48.dp)
+                                                    .testTag("reports_load_older_sales_btn")
+                                            ) {
+                                                if (isLoadingOlderSales) {
+                                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                                    Spacer(Modifier.width(6.dp))
+                                                }
+                                                Text(if (isLoadingOlderSales) "Loading..." else "Load Older Sales")
+                                            }
+                                        }
+                                        if (hasMoreOlderPurchases || isLoadingOlderPurchases) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    FeedbackEngine.tap()
+                                                    onLoadOlderPurchases()
+                                                },
+                                                enabled = !isLoadingOlderPurchases,
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier
+                                                    .defaultMinSize(minHeight = 48.dp)
+                                                    .testTag("reports_load_older_purchases_btn")
+                                            ) {
+                                                if (isLoadingOlderPurchases) {
+                                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                                    Spacer(Modifier.width(6.dp))
+                                                }
+                                                Text(if (isLoadingOlderPurchases) "Loading..." else "Load Older Purchases")
                                             }
                                         }
                                     }

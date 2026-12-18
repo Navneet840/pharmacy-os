@@ -57,6 +57,8 @@ fun SupportChatDialog(
     onDismiss: () -> Unit,
     onSendMessage: (text: String, imageBase64: String, onSuccess: () -> Unit) -> Unit,
     onToggleStatus: ((newStatus: String) -> Unit)? = null,
+    onDeleteMessagePhoto: ((messageId: String) -> Unit)? = null,
+    onClearAllPhotos: (() -> Unit)? = null,
     onClearError: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -68,6 +70,9 @@ fun SupportChatDialog(
     var isEncodingImage by remember { mutableStateOf(false) }
     var localImageError by remember { mutableStateOf<String?>(null) }
     var previewScreenshot by remember { mutableStateOf<SupportMessage?>(null) }
+    var photoIdPendingDelete by remember { mutableStateOf<String?>(null) }
+    var confirmClearAllPhotos by remember { mutableStateOf(false) }
+    val hasAnyPhotos = remember(messages) { messages.any { it.imageBase64.isNotBlank() } }
 
     val pickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -152,6 +157,23 @@ fun SupportChatDialog(
                                 }
                             },
                             actions = {
+                                if (viewerRole == "ADMIN" && hasAnyPhotos && onClearAllPhotos != null) {
+                                    IconButton(
+                                        onClick = {
+                                            FeedbackEngine.tick()
+                                            confirmClearAllPhotos = true
+                                        },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("support_admin_clear_photos_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.DeleteSweep,
+                                            contentDescription = "Clear Thread Photos",
+                                            tint = Error
+                                        )
+                                    }
+                                }
                                 if (viewerRole == "ADMIN" && thread != null && onToggleStatus != null) {
                                     val nextStatus = if (currentStatus == "RESOLVED") "OPEN" else "RESOLVED"
                                     val toggleTint = if (currentStatus == "RESOLVED") Success else Warning
@@ -472,9 +494,14 @@ fun SupportChatDialog(
                             SupportMessageBubble(
                                 message = msg,
                                 isMe = msg.senderRole == viewerRole,
+                                canDeletePhoto = viewerRole == "ADMIN" && onDeleteMessagePhoto != null && msg.imageBase64.isNotBlank(),
                                 onTapImage = {
                                     FeedbackEngine.tap()
                                     previewScreenshot = msg
+                                },
+                                onDeletePhoto = {
+                                    FeedbackEngine.tick()
+                                    photoIdPendingDelete = msg.id
                                 }
                             )
                         }
@@ -493,13 +520,61 @@ fun SupportChatDialog(
             onDismiss = { previewScreenshot = null }
         )
     }
+
+    photoIdPendingDelete?.let { msgId ->
+        MinimalDialog(
+            title = "Delete Photo Permanently?",
+            subtitle = "This screenshot will be permanently removed from the message to free database storage.",
+            icon = Icons.Outlined.DeleteOutline,
+            iconTint = Error,
+            iconBackground = ErrorBg,
+            onDismiss = { photoIdPendingDelete = null },
+            actions = {
+                MinimalActionRow(
+                    primaryLabel = "Delete Photo",
+                    primaryDestructive = true,
+                    onPrimary = {
+                        onDeleteMessagePhoto?.invoke(msgId)
+                        photoIdPendingDelete = null
+                    },
+                    onSecondary = { photoIdPendingDelete = null },
+                    primaryTestTag = "support_confirm_delete_photo_btn"
+                )
+            }
+        )
+    }
+
+    if (confirmClearAllPhotos) {
+        MinimalDialog(
+            title = "Clear All Thread Photos?",
+            subtitle = "Every screenshot in this support chat will be permanently deleted while keeping all text messages.",
+            icon = Icons.Outlined.DeleteSweep,
+            iconTint = Error,
+            iconBackground = ErrorBg,
+            onDismiss = { confirmClearAllPhotos = false },
+            actions = {
+                MinimalActionRow(
+                    primaryLabel = "Clear All Photos",
+                    primaryDestructive = true,
+                    onPrimary = {
+                        onClearAllPhotos?.invoke()
+                        confirmClearAllPhotos = false
+                    },
+                    onSecondary = { confirmClearAllPhotos = false },
+                    primaryTestTag = "support_confirm_clear_all_photos_btn"
+                )
+            }
+        )
+    }
 }
 
 @Composable
 private fun SupportMessageBubble(
     message: SupportMessage,
     isMe: Boolean,
-    onTapImage: () -> Unit
+    canDeletePhoto: Boolean = false,
+    onTapImage: () -> Unit,
+    onDeletePhoto: () -> Unit = {}
 ) {
     val timeText = remember(message.createdAt) {
         SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date(message.createdAt))
@@ -587,6 +662,26 @@ private fun SupportMessageBubble(
                                     )
                                 }
                             }
+                        }
+                    }
+                    if (canDeletePhoto) {
+                        TextButton(
+                            onClick = onDeletePhoto,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = if (isMe) OnPrimary else Error
+                            ),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("support_delete_msg_photo_${message.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = "Delete Photo",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Delete Photo", style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }

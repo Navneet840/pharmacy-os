@@ -38,10 +38,12 @@ export const CustomersPage: React.FC<{
   sales: Sale[];
   onOpenSaleInvoice: (sale: Sale) => void;
   onCollectUnlinkedSale?: (sale: Sale) => void;
+  onLoadOlderUnpaidBills?: (customerId: string) => Promise<number>;
   onNotify: (msg: string, isError?: boolean) => void;
-}> = ({ tenantId, customers, payments, sales, onOpenSaleInvoice, onCollectUnlinkedSale, onNotify }) => {
+}> = ({ tenantId, customers, payments, sales, onOpenSaleInvoice, onCollectUnlinkedSale, onLoadOlderUnpaidBills, onNotify }) => {
   const [search, setSearch] = useState('');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
+  const [loadingOlderBills, setLoadingOlderBills] = useState(false);
 
   // Add / Edit Customer Modal
   const [modalOpen, setModalOpen] = useState(false);
@@ -396,6 +398,24 @@ export const CustomersPage: React.FC<{
                       <IndianRupee className="h-3 w-3" /> Collect {formatINR(selectedSummary.effectiveDue, false)}
                     </button>
                   ) : null}
+                  {onLoadOlderUnpaidBills && selectedSummary && selectedSummary.effectiveDue >= 0.01 ? (
+                    <button
+                      type="button"
+                      disabled={loadingOlderBills}
+                      onClick={async () => {
+                        setLoadingOlderBills(true);
+                        try {
+                          const cnt = await onLoadOlderUnpaidBills(selectedCustomer.id);
+                          onNotify(cnt > 0 ? `Synced ${cnt} unpaid invoice(s) for ${selectedCustomer.name}.` : 'All unpaid invoices are already synced.');
+                        } finally {
+                          setLoadingOlderBills(false);
+                        }
+                      }}
+                      className={`${secondaryBtnClass} px-2.5 py-1 text-[11px]`}
+                    >
+                      {loadingOlderBills ? 'Syncing…' : 'Load Older Unpaid'}
+                    </button>
+                  ) : null}
                   <button type="button" onClick={() => openEditModal(selectedCustomer)} className={`${secondaryBtnClass} px-2.5 py-1 text-[11px]`}>
                     <Edit3 className="h-3 w-3" /> Edit
                   </button>
@@ -653,10 +673,12 @@ export const SuppliersPage: React.FC<{
   purchases: Purchase[];
   onOpenPurchaseInvoice: (purchase: Purchase) => void;
   onPayUnlinkedPurchase?: (purchase: Purchase) => void;
+  onLoadOlderUnpaidBills?: (supplierId: string) => Promise<number>;
   onNotify: (msg: string, isError?: boolean) => void;
-}> = ({ tenantId, suppliers, payments, purchases, onOpenPurchaseInvoice, onPayUnlinkedPurchase, onNotify }) => {
+}> = ({ tenantId, suppliers, payments, purchases, onOpenPurchaseInvoice, onPayUnlinkedPurchase, onLoadOlderUnpaidBills, onNotify }) => {
   const [search, setSearch] = useState('');
   const [selectedSupplierId, setSelectedSupplierId] = useState<string | null>(null);
+  const [loadingOlderBills, setLoadingOlderBills] = useState(false);
 
   // Add / Edit Supplier Modal
   const [modalOpen, setModalOpen] = useState(false);
@@ -992,9 +1014,29 @@ export const SuppliersPage: React.FC<{
                     {selectedSupplier.drugLicenseNumber ? `DL: ${selectedSupplier.drugLicenseNumber}` : 'No DL No. added'}
                   </div>
                 </div>
-                <button type="button" onClick={() => openEditModal(selectedSupplier)} className={`${secondaryBtnClass} px-2.5 py-1 text-[11px]`}>
-                  <Edit3 className="h-3 w-3" /> Edit
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {onLoadOlderUnpaidBills && selectedSupplier.balance >= 0.01 ? (
+                    <button
+                      type="button"
+                      disabled={loadingOlderBills}
+                      onClick={async () => {
+                        setLoadingOlderBills(true);
+                        try {
+                          const cnt = await onLoadOlderUnpaidBills(selectedSupplier.id);
+                          onNotify(cnt > 0 ? `Synced ${cnt} unpaid purchase bill(s) for ${selectedSupplier.name}.` : 'All unpaid bills are already synced.');
+                        } finally {
+                          setLoadingOlderBills(false);
+                        }
+                      }}
+                      className={`${secondaryBtnClass} px-2.5 py-1 text-[11px]`}
+                    >
+                      {loadingOlderBills ? 'Syncing…' : 'Load Older Unpaid'}
+                    </button>
+                  ) : null}
+                  <button type="button" onClick={() => openEditModal(selectedSupplier)} className={`${secondaryBtnClass} px-2.5 py-1 text-[11px]`}>
+                    <Edit3 className="h-3 w-3" /> Edit
+                  </button>
+                </div>
               </div>
 
               {supplierBills.length === 0 ? (

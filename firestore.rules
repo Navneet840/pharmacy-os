@@ -48,7 +48,10 @@ service cloud.firestore {
 
     function tenantBelongsToActiveCaller(tenantId) {
       return tenantBelongsToCaller(tenantId) &&
-             tenantData(tenantId).status == 'ACTIVE';
+             tenantData(tenantId).status == 'ACTIVE' &&
+             (!('subscriptionExpiresAt' in tenantData(tenantId)) ||
+              tenantData(tenantId).subscriptionExpiresAt == 0 ||
+              tenantData(tenantId).subscriptionExpiresAt + 86400000 > request.time.toMillis());
     }
 
     function tenantNotArchivedForCaller(tenantId) {
@@ -66,8 +69,18 @@ service cloud.firestore {
     function isValidInitialTrialBounds(data) {
       return (!('subscriptionFee' in data) || data.subscriptionFee == 0) &&
              (!('lastPaymentAt' in data) || data.lastPaymentAt == 0) &&
-             (!('trialEndsAt' in data) || data.trialEndsAt <= request.time.toMillis() + (configuredTrialDays() * 86400000) + 300000) &&
-             (!('subscriptionExpiresAt' in data) || data.subscriptionExpiresAt <= request.time.toMillis() + (configuredTrialDays() * 86400000) + 300000);
+             'trialEndsAt' in data &&
+             data.trialEndsAt is int &&
+             data.trialEndsAt > 0 &&
+             data.trialEndsAt <= request.time.toMillis() + (configuredTrialDays() * 86400000) + 300000 &&
+             'subscriptionExpiresAt' in data &&
+             data.subscriptionExpiresAt is int &&
+             data.subscriptionExpiresAt > 0 &&
+             data.subscriptionExpiresAt <= request.time.toMillis() + (configuredTrialDays() * 86400000) + 300000 &&
+             (configuredTrialDays() == 0 || (
+               data.trialEndsAt >= request.time.toMillis() - 60000 &&
+               data.subscriptionExpiresAt >= request.time.toMillis() - 60000
+             ));
     }
 
     // ------------------------------------------------------------
@@ -371,7 +384,8 @@ service cloud.firestore {
              data.periodDays is int && data.periodDays >= 0 && data.periodDays <= 3650 &&
              (!('utrReference' in data) || (data.utrReference is string && data.utrReference.size() <= 120)) &&
              (!('notes' in data) || (data.notes is string && data.notes.size() <= 300)) &&
-             data.screenshotBase64 is string && data.screenshotBase64.size() >= 100 && data.screenshotBase64.size() <= 720000 &&
+             data.screenshotBase64 is string && data.screenshotBase64.size() <= 720000 &&
+             (data.status != 'PENDING' || data.screenshotBase64.size() >= 100) &&
              data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
              (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 300)) &&
              (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 160)) &&
@@ -469,7 +483,9 @@ service cloud.firestore {
                        incoming().tenantId == existing().tenantId &&
                        incoming().submittedByUid == existing().submittedByUid &&
                        incoming().submittedAt == existing().submittedAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'reviewedBy', 'reviewedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'reviewedBy', 'reviewedAt', 'screenshotBase64']) &&
+                       (incoming().screenshotBase64 == existing().screenshotBase64 ||
+                        (incoming().status != 'PENDING' && incoming().screenshotBase64 == ''));
       allow delete: if isAdmin() && isValidId(proofId);
     }
 
@@ -543,7 +559,18 @@ service cloud.firestore {
                             incoming().ownerUid == tenantData(tenantId).ownerUid &&
                             existsAfter(/databases/$(database)/documents/support_threads/$(tenantId)))
                          );
-        allow update: if false;
+        allow update: if isAdmin() &&
+                         isValidId(tenantId) &&
+                         isValidId(messageId) &&
+                         isValidSupportMessage(incoming()) &&
+                         incoming().tenantId == existing().tenantId &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().senderUid == existing().senderUid &&
+                         incoming().senderRole == existing().senderRole &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['imageBase64', 'text']) &&
+                         incoming().imageBase64 == '' &&
+                         (incoming().text == existing().text || (existing().text == '' && incoming().text == '[Photo deleted by admin]'));
         allow delete: if isAdmin() && isValidId(tenantId) && isValidId(messageId);
       }
     }
@@ -571,10 +598,11 @@ service cloud.firestore {
                          (request.auth.uid == userId &&
                           incoming().role == existing().role &&
                           incoming().status == existing().status &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'tenantId', 'updatedAt']) &&
+                          incoming().tenantId == existing().tenantId &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'updatedAt']) &&
                           tenantBelongsToActiveCaller(incoming().tenantId))
                        );
-      allow delete: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow delete: if isAdmin() && isValidId(userId);
     }
 
     match /tenants/{tenantId} {
@@ -596,6 +624,7 @@ service cloud.firestore {
                        (
                          isAdmin() ||
                          (incoming().status == 'ACTIVE' &&
+                          !exists(/databases/$(database)/documents/memberships/$(request.auth.uid)) &&
                           (!('subscriptionStatus' in incoming()) || incoming().subscriptionStatus in ['TRIAL', 'EXPIRED']) &&
                           (!('subscriptionPlan' in incoming()) || incoming().subscriptionPlan == 'TRIAL') &&
                           isValidInitialTrialBounds(incoming()))

@@ -3,14 +3,21 @@ import {
   collectionGroup,
   deleteField,
   doc,
+  getCountFromServer,
   getDoc,
   getDocs,
   increment,
+  limit,
   onSnapshot,
+  orderBy,
+  query,
   runTransaction,
   serverTimestamp,
   setDoc,
+  startAfter,
+  Timestamp,
   updateDoc,
+  where,
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
@@ -128,17 +135,20 @@ export async function fetchAdminDashboardBundle(): Promise<{
   pharmacies: AdminPharmacySummary[];
   config: SubscriptionConfig;
   proofs: PaymentProofRequest[];
+  proofCounts: { PENDING: number; APPROVED: number; REJECTED: number; ALL: number };
   payments: SubscriptionPayment[];
   stats: AdminStats;
   buckets: MonthlyRevenueBucket[];
 }> {
   const { db: storeDb } = requireAdminAuth();
-  const [tenantSnaps, memberSnaps, configSnap, proofSnaps, paymentSnaps] = await Promise.all([
+  const proofsCol = collection(storeDb, 'payment_proofs');
+  const [tenantSnaps, memberSnaps, configSnap, pendingProofSnaps, paymentSnaps, counts] = await Promise.all([
     getDocs(collection(storeDb, 'tenants')),
     getDocs(collection(storeDb, 'memberships')),
     getDoc(doc(storeDb, 'platform_config', 'subscription')),
-    getDocs(collection(storeDb, 'payment_proofs')),
+    getDocs(query(proofsCol, where('status', '==', 'PENDING'), orderBy('submittedAt', 'desc'))),
     getDocs(collectionGroup(storeDb, 'subscription_payments')),
+    fetchPaymentProofCountsAdmin().catch(() => ({ PENDING: -1, APPROVED: -1, REJECTED: -1, ALL: -1 })),
   ]);
 
   const memberCountByTenant = new Map<string, number>();
@@ -185,20 +195,132 @@ export async function fetchAdminDashboardBundle(): Promise<{
     })
     .sort((a, b) => Math.max(b.lastActivityAt, b.createdAt) - Math.max(a.lastActivityAt, a.createdAt));
 
-  const proofs = proofSnaps.docs
+  const proofs = pendingProofSnaps.docs
     .map(mapPaymentProof)
-    .sort((a, b) => {
-      const pa = a.status === 'PENDING' ? 0 : 1;
-      const pb = b.status === 'PENDING' ? 0 : 1;
-      return pa - pb || b.submittedAt - a.submittedAt;
-    });
+    .sort((a, b) => b.submittedAt - a.submittedAt);
+
+  const normalizedCounts =
+    counts.PENDING >= 0
+      ? counts
+      : { PENDING: proofs.length, APPROVED: -1, REJECTED: -1, ALL: -1 };
 
   const payments = paymentSnaps.docs.map(mapSubscriptionPayment).sort((a, b) => b.timestamp - a.timestamp);
   const config = mapSubscriptionConfig(configSnap);
   const stats = computeAdminStats(pharmacies, payments);
   const buckets = buildSixMonthBuckets(payments);
 
-  return { pharmacies, config, proofs, payments, stats, buckets };
+  return { pharmacies, config, proofs, proofCounts: normalizedCounts, payments, stats, buckets };
+}
+
+export async function fetchPaymentProofCountsAdmin(): Promise<{
+  PENDING: number;
+  APPROVED: number;
+  REJECTED: number;
+  ALL: number;
+}> {
+  const { db: storeDb } = requireAdminAuth();
+  const col = collection(storeDb, 'payment_proofs');
+  const [p, a, r] = await Promise.all([
+    getCountFromServer(query(col, where('status', '==', 'PENDING'))),
+    getCountFromServer(query(col, where('status', '==', 'APPROVED'))),
+    getCountFromServer(query(col, where('status', '==', 'REJECTED'))),
+  ]);
+  const PENDING = p.data().count;
+  const APPROVED = a.data().count;
+  const REJECTED = r.data().count;
+  return { PENDING, APPROVED, REJECTED, ALL: PENDING + APPROVED + REJECTED };
+}
+
+export async function fetchReviewedPaymentProofsAdmin(input: {
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'ALL';
+  beforeSubmittedAtMs?: number;
+  limitCount?: number;
+}): Promise<PaymentProofRequest[]> {
+  const { db: storeDb } = requireAdminAuth();
+  const lim = clampInt(input.limitCount ?? 30, 1, 100);
+  const constraints = [];
+  if (input.status !== 'ALL') {
+    constraints.push(where('status', '==', input.status));
+  }
+  constraints.push(orderBy('submittedAt', 'desc'));
+  if (input.beforeSubmittedAtMs && input.beforeSubmittedAtMs > 0) {
+    constraints.push(startAfter(Timestamp.fromMillis(input.beforeSubmittedAtMs)));
+  }
+  constraints.push(limit(lim));
+  const snap = await getDocs(query(collection(storeDb, 'payment_proofs'), ...constraints));
+  return snap.docs.map(mapPaymentProof).sort((a, b) => b.submittedAt - a.submittedAt);
+}
+
+export async function clearPaymentProofScreenshotAdmin(proofId: string): Promise<void> {
+  const { db: storeDb } = requireAdminAuth();
+  const ref = doc(storeDb, 'payment_proofs', proofId);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) throw new Error('Payment proof not found.');
+  if (String(snap.get('status') || 'PENDING') === 'PENDING') {
+    throw new Error('Approve or reject this proof before deleting its screenshot.');
+  }
+  await updateDoc(ref, { screenshotBase64: '' });
+}
+
+export async function clearAllReviewedScreenshotsAdmin(): Promise<number> {
+  const { db: storeDb } = requireAdminAuth();
+  const col = collection(storeDb, 'payment_proofs');
+  let cleared = 0;
+  for (const st of ['APPROVED', 'REJECTED'] as const) {
+    const snap = await getDocs(query(col, where('status', '==', st), orderBy('submittedAt', 'desc'), limit(100)));
+    const targets = snap.docs.filter((d) => String(d.get('screenshotBase64') || '').length > 0);
+    for (let i = 0; i < targets.length; i += 400) {
+      const batch = writeBatch(storeDb);
+      const chunk = targets.slice(i, i + 400);
+      for (const d of chunk) {
+        batch.update(d.ref, { screenshotBase64: '' });
+      }
+      await batch.commit();
+      cleared += chunk.length;
+    }
+  }
+  return cleared;
+}
+
+export async function clearSupportMessagePhotoAdmin(tenantId: string, messageId: string): Promise<void> {
+  const { db: storeDb } = requireAdminAuth();
+  const threadRef = doc(storeDb, 'support_threads', tenantId);
+  const msgRef = doc(threadRef, 'messages', messageId);
+  const snap = await getDoc(msgRef);
+  if (!snap.exists()) throw new Error('Message not found.');
+  const curText = String(snap.get('text') || '');
+  const upd: Record<string, unknown> = { imageBase64: '' };
+  if (!curText.trim()) upd.text = '[Photo deleted by admin]';
+  await updateDoc(msgRef, upd);
+  const tSnap = await getDoc(threadRef);
+  if (tSnap.exists() && tSnap.get('lastHasImage') === true) {
+    await updateDoc(threadRef, { lastHasImage: false, updatedAt: serverTimestamp() });
+  }
+}
+
+export async function clearSupportThreadPhotosAdmin(tenantId: string): Promise<number> {
+  const { db: storeDb } = requireAdminAuth();
+  const threadRef = doc(storeDb, 'support_threads', tenantId);
+  const snap = await getDocs(collection(threadRef, 'messages'));
+  const targets = snap.docs.filter((d) => String(d.get('imageBase64') || '').length > 0);
+  let cleared = 0;
+  for (let i = 0; i < targets.length; i += 400) {
+    const batch = writeBatch(storeDb);
+    const chunk = targets.slice(i, i + 400);
+    for (const d of chunk) {
+      const curText = String(d.get('text') || '');
+      const upd: Record<string, unknown> = { imageBase64: '' };
+      if (!curText.trim()) upd.text = '[Photo deleted by admin]';
+      batch.update(d.ref, upd);
+    }
+    await batch.commit();
+    cleared += chunk.length;
+  }
+  const tSnap = await getDoc(threadRef);
+  if (tSnap.exists() && tSnap.get('lastHasImage') === true) {
+    await updateDoc(threadRef, { lastHasImage: false, updatedAt: serverTimestamp() });
+  }
+  return cleared;
 }
 
 export async function fetchAdminStoreDetail(tenantId: string): Promise<AdminStoreDetail> {

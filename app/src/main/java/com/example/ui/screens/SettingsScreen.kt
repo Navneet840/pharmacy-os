@@ -71,9 +71,25 @@ fun SettingsScreen(
     onOpenSupportChat: (() -> Unit)? = null,
     onSignOut: () -> Unit,
     onNavigateBack: () -> Unit,
-    onClearMutationState: () -> Unit
+    onClearMutationState: () -> Unit,
+    isLoadingAuditLogs: Boolean = false,
+    onAuditTabOpened: () -> Unit = {},
+    onAuditTabClosed: () -> Unit = {}
 ) {
     var selectedTab by remember { mutableStateOf(0) } // 0: Store, 1: Team, 2: Activity, 3: Account
+
+    DisposableEffect(selectedTab) {
+        if (selectedTab == 2) {
+            onAuditTabOpened()
+        } else {
+            onAuditTabClosed()
+        }
+        onDispose {
+            if (selectedTab == 2) {
+                onAuditTabClosed()
+            }
+        }
+    }
 
     var storeName by remember(storeSettings) { mutableStateOf(storeSettings.storeName) }
     var legalName by remember(storeSettings) { mutableStateOf(storeSettings.legalName) }
@@ -494,7 +510,19 @@ fun SettingsScreen(
                 }
 
                 2 -> {
-                    if (auditLogs.isEmpty()) {
+                    if (isLoadingAuditLogs && auditLogs.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                CircularProgressIndicator(color = Primary)
+                                Text("Loading latest activity...", style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
+                            }
+                        }
+                    } else if (auditLogs.isEmpty()) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()

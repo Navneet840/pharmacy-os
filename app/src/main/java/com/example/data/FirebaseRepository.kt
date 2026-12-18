@@ -13,10 +13,12 @@ import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.AggregateSource
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.WriteBatch
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
@@ -190,6 +192,12 @@ class FirebaseRepository(
             val tenantRef = db.collection("tenants").document(tenantId)
             currentPath = tenantRef.path
 
+            val membershipRef = db.collection("memberships").document(uid)
+            val memSnap = membershipRef.get().await()
+            if (memSnap.exists()) {
+                return Result.failure(IllegalStateException("This account already belongs to a pharmacy workspace."))
+            }
+
             // Commit tenant first so exists(/tenants/{tenantId}) succeeds for membership & subcollections.
             val configuredTrialDays = runCatching {
                 db.collection("platform_config").document("subscription").get().await()
@@ -226,33 +234,19 @@ class FirebaseRepository(
             tenantRef.set(tenantPayload).await()
 
             val batch = db.batch()
-            val membershipRef = db.collection("memberships").document(uid)
-            val memSnap = membershipRef.get().await()
-            if (memSnap.exists()) {
-                batch.update(
-                    membershipRef,
-                    mapOf(
-                        "name" to cleanOwner,
-                        "email" to email.take(160),
-                        "tenantId" to tenantId,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
+            batch.set(
+                membershipRef,
+                mapOf(
+                    "memberUid" to uid,
+                    "email" to email.take(160),
+                    "name" to cleanOwner,
+                    "role" to "OWNER",
+                    "status" to "ACTIVE",
+                    "tenantId" to tenantId,
+                    "joinedAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
                 )
-            } else {
-                batch.set(
-                    membershipRef,
-                    mapOf(
-                        "memberUid" to uid,
-                        "email" to email.take(160),
-                        "name" to cleanOwner,
-                        "role" to "OWNER",
-                        "status" to "ACTIVE",
-                        "tenantId" to tenantId,
-                        "joinedAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-            }
+            )
 
             // Ensure Owner staff profile is always initialized even for clean blank stores.
             val ownerStaffRef = tenantRef.collection("staff").document(uid)
@@ -465,25 +459,15 @@ class FirebaseRepository(
             val cleanCustomerName = customerName.trim().ifBlank { "Walk-in Customer" }.take(140)
             val cleanInputPhone = customerPhone.trim().take(40)
 
-            val matchedCustSnap = if ((explicitCustSnap == null || !explicitCustSnap.exists()) && due > 0.0) {
-                val custDocs = tenantRef.collection("customers")
+            val matchedCustSnap = if ((explicitCustSnap == null || !explicitCustSnap.exists()) && due > 0.0 && cleanInputPhone.isNotBlank()) {
+                tenantRef.collection("customers")
                     .whereEqualTo("ownerUid", uid)
+                    .whereEqualTo("phone", cleanInputPhone)
+                    .limit(1)
                     .get()
                     .await()
                     .documents
-                val snapById = custDocs.associateBy { it.id }
-                val matched = DuesEngine.findMatchingCustomer(
-                    customers = custDocs.map { doc ->
-                        Customer(
-                            id = doc.id,
-                            name = doc.getString("name").orEmpty(),
-                            phone = doc.getString("phone").orEmpty()
-                        )
-                    },
-                    customerName = cleanCustomerName,
-                    customerPhone = cleanInputPhone
-                )
-                matched?.let { snapById[it.id] }
+                    .firstOrNull()
             } else null
             val custSnap = explicitCustSnap?.takeIf { it.exists() } ?: matchedCustSnap
 
@@ -1195,11 +1179,9 @@ class FirebaseRepository(
             val customersCol = tenantRef.collection("customers")
             val salesCol = tenantRef.collection("sales")
 
-            val allCustsDocs = customersCol.whereEqualTo("ownerUid", uid).get().await().documents
-            val allSalesDocs = salesCol.whereEqualTo("ownerUid", uid).get().await().documents
-
+            // Scoped reads: direct saleId fetch + single customer fetch + customerId-indexed sales query.
             val targetSaleSnap = if (!saleId.isNullOrBlank()) {
-                allSalesDocs.firstOrNull { it.id == saleId }
+                salesCol.document(saleId).get().await().takeIf { it.exists() }
             } else null
 
             val seedCustomerId = customerId.trim()
@@ -1212,37 +1194,66 @@ class FirebaseRepository(
                 .take(40)
 
             val custSnapById = if (seedCustomerId.isNotBlank()) {
-                allCustsDocs.firstOrNull { it.id == seedCustomerId }
+                customersCol.document(seedCustomerId).get().await().takeIf { it.exists() }
             } else null
-            val existingCustSnap = custSnapById ?: run {
-                val byId = allCustsDocs.associateBy { it.id }
-                DuesEngine.findMatchingCustomer(
-                    customers = allCustsDocs.map { doc ->
-                        Customer(
-                            id = doc.id,
-                            name = doc.getString("name").orEmpty(),
-                            phone = doc.getString("phone").orEmpty()
-                        )
-                    },
-                    customerName = cleanName,
-                    customerPhone = cleanPhone
-                )?.let { byId[it.id] }
-            }
+            val existingCustSnap = custSnapById ?: if (cleanPhone.isNotBlank()) {
+                customersCol
+                    .whereEqualTo("ownerUid", uid)
+                    .whereEqualTo("phone", cleanPhone)
+                    .limit(1)
+                    .get()
+                    .await()
+                    .documents
+                    .firstOrNull()
+            } else null
 
             val resolvedCustomerRef = existingCustSnap?.reference ?: customersCol.document()
             val resolvedCustomerId = resolvedCustomerRef.id
             val resolvedCustomerPhone = existingCustSnap?.getString("phone").orEmpty().trim()
                 .ifBlank { cleanPhone }
                 .take(40)
-            val knownCustomerIds = allCustsDocs.map { it.id }.toSet()
+            val knownCustomerIds = if (existingCustSnap != null) setOf(existingCustSnap.id) else emptySet()
             val targetCustomerModel = Customer(
                 id = resolvedCustomerId,
                 name = cleanName,
                 phone = resolvedCustomerPhone
             )
 
-            val candidateSalesDocs = allSalesDocs.filter { doc ->
-                if ((doc.getString("status") ?: "COMPLETED") != "COMPLETED") return@filter false
+            val scopedSalesMap = LinkedHashMap<String, DocumentSnapshot>()
+            if (targetSaleSnap != null && (targetSaleSnap.getString("status") ?: "COMPLETED") == "COMPLETED") {
+                scopedSalesMap[targetSaleSnap.id] = targetSaleSnap
+            }
+            if (existingCustSnap != null) {
+                val linkedSales = salesCol
+                    .whereEqualTo("ownerUid", uid)
+                    .whereEqualTo("customerId", existingCustSnap.id)
+                    .orderBy("timestamp", Query.Direction.DESCENDING)
+                    .limit(200)
+                    .get()
+                    .await()
+                    .documents
+                for (doc in linkedSales) {
+                    if ((doc.getString("status") ?: "COMPLETED") == "COMPLETED") {
+                        scopedSalesMap[doc.id] = doc
+                    }
+                }
+            } else if (targetSaleSnap == null && cleanPhone.isNotBlank()) {
+                // Narrow fallback only when unlinked walk-in phone collection has no explicit saleId or customer doc.
+                val phoneSales = salesCol
+                    .whereEqualTo("ownerUid", uid)
+                    .whereEqualTo("customerPhone", cleanPhone)
+                    .limit(50)
+                    .get()
+                    .await()
+                    .documents
+                for (doc in phoneSales) {
+                    if ((doc.getString("status") ?: "COMPLETED") == "COMPLETED") {
+                        scopedSalesMap[doc.id] = doc
+                    }
+                }
+            }
+
+            val candidateSalesDocs = scopedSalesMap.values.filter { doc ->
                 if (!saleId.isNullOrBlank() && doc.id == saleId) return@filter true
                 val cid = doc.getString("customerId")?.trim().orEmpty()
                 if (cid.isNotBlank() && cid == resolvedCustomerId) return@filter true
@@ -2803,25 +2814,136 @@ class FirebaseRepository(
         }
     }
 
-    suspend fun fetchAllPaymentProofs(isAdmin: Boolean): Result<List<PaymentProofRequest>> {
+    suspend fun fetchPendingPaymentProofs(isAdmin: Boolean): Result<List<PaymentProofRequest>> {
         return try {
             requireUid()
             if (!isAdmin) return Result.failure(SecurityException("Platform Admin privileges required"))
-            val snap = db.collection("payment_proofs").get().await()
+            val snap = db.collection("payment_proofs")
+                .whereEqualTo("status", "PENDING")
+                .orderBy("submittedAt", Query.Direction.DESCENDING)
+                .get()
+                .await()
             val list = snap.documents
                 .mapNotNull { runCatching { it.toPaymentProofSafe() }.getOrNull() }
-                .sortedWith(
-                    compareBy<PaymentProofRequest> { if (it.status == "PENDING") 0 else 1 }
-                        .thenByDescending { it.submittedAt }
-                )
+                .sortedByDescending { it.submittedAt }
             Result.success(list)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.LIST, "payment_proofs")
+            handleFirestoreError(e, OperationType.LIST, "payment_proofs/PENDING")
             Result.failure(e)
         }
     }
+
+    suspend fun fetchReviewedPaymentProofs(
+        isAdmin: Boolean,
+        status: String,
+        beforeSubmittedAtMs: Long? = null,
+        limitCount: Long = 30L
+    ): Result<List<PaymentProofRequest>> {
+        return try {
+            requireUid()
+            if (!isAdmin) return Result.failure(SecurityException("Platform Admin privileges required"))
+            var q: Query = db.collection("payment_proofs")
+            if (status == "APPROVED" || status == "REJECTED" || status == "PENDING") {
+                q = q.whereEqualTo("status", status)
+            }
+            q = q.orderBy("submittedAt", Query.Direction.DESCENDING)
+            if (beforeSubmittedAtMs != null && beforeSubmittedAtMs > 0L) {
+                q = q.startAfter(Timestamp(Date(beforeSubmittedAtMs)))
+            }
+            val snap = q.limit(limitCount.coerceIn(1L, 100L)).get().await()
+            val list = snap.documents
+                .mapNotNull { runCatching { it.toPaymentProofSafe() }.getOrNull() }
+                .sortedByDescending { it.submittedAt }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, "payment_proofs/$status")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchPaymentProofCounts(isAdmin: Boolean): Result<Map<String, Int>> {
+        return try {
+            requireUid()
+            if (!isAdmin) return Result.failure(SecurityException("Platform Admin privileges required"))
+            val col = db.collection("payment_proofs")
+            val (pending, approved, rejected) = coroutineScope {
+                val p = async { col.whereEqualTo("status", "PENDING").count().get(AggregateSource.SERVER).await().count.toInt() }
+                val a = async { col.whereEqualTo("status", "APPROVED").count().get(AggregateSource.SERVER).await().count.toInt() }
+                val r = async { col.whereEqualTo("status", "REJECTED").count().get(AggregateSource.SERVER).await().count.toInt() }
+                Triple(p.await(), a.await(), r.await())
+            }
+            Result.success(
+                mapOf(
+                    "PENDING" to pending,
+                    "APPROVED" to approved,
+                    "REJECTED" to rejected,
+                    "ALL" to (pending + approved + rejected)
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("FirebaseRepository", "Proof count aggregation failed: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearPaymentProofScreenshot(proofId: String): Result<Unit> {
+        val proofRef = db.collection("payment_proofs").document(proofId)
+        return try {
+            requireUid()
+            val snap = proofRef.get().await()
+            require(snap.exists()) { "Payment proof not found" }
+            val status = snap.getString("status") ?: "PENDING"
+            require(status != "PENDING") { "Approve or reject this proof before deleting its screenshot" }
+            proofRef.update("screenshotBase64", "").await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, proofRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearAllReviewedPaymentProofScreenshots(isAdmin: Boolean): Result<Int> {
+        return try {
+            requireUid()
+            if (!isAdmin) return Result.failure(SecurityException("Platform Admin privileges required"))
+            val col = db.collection("payment_proofs")
+            var cleared = 0
+            for (st in listOf("APPROVED", "REJECTED")) {
+                val docs = col.whereEqualTo("status", st)
+                    .orderBy("submittedAt", Query.Direction.DESCENDING)
+                    .limit(100)
+                    .get()
+                    .await()
+                    .documents
+                val withImages = docs.filter { !it.getString("screenshotBase64").isNullOrEmpty() }
+                withImages.chunked(400).forEach { chunk ->
+                    val batch = db.batch()
+                    for (doc in chunk) {
+                        batch.update(doc.reference, "screenshotBase64", "")
+                    }
+                    batch.commit().await()
+                    cleared += chunk.size
+                }
+            }
+            Result.success(cleared)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "payment_proofs/clearReviewed")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchAllPaymentProofs(isAdmin: Boolean): Result<List<PaymentProofRequest>> =
+        fetchPendingPaymentProofs(isAdmin)
 
     suspend fun fetchAllSubscriptionPayments(isAdmin: Boolean): Result<List<SubscriptionPayment>> {
         return try {
@@ -3340,12 +3462,88 @@ class FirebaseRepository(
         }
     }
 
+    suspend fun clearSupportMessagePhoto(tenantId: String, messageId: String): Result<Unit> {
+        if (tenantId.isBlank() || messageId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Message ID missing"))
+        }
+        val threadRef = db.collection("support_threads").document(tenantId)
+        val msgRef = threadRef.collection("messages").document(messageId)
+        return try {
+            requireUid()
+            val snap = msgRef.get().await()
+            require(snap.exists()) { "Message not found" }
+            val currentText = snap.getString("text").orEmpty()
+            val updates = buildMap<String, Any> {
+                put("imageBase64", "")
+                if (currentText.isBlank()) put("text", "[Photo deleted by admin]")
+            }
+            msgRef.update(updates).await()
+            val threadSnap = threadRef.get().await()
+            if (threadSnap.exists() && threadSnap.getBoolean("lastHasImage") == true) {
+                threadRef.update(
+                    mapOf(
+                        "lastHasImage" to false,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, msgRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearSupportThreadPhotos(tenantId: String): Result<Int> {
+        if (tenantId.isBlank()) return Result.failure(IllegalArgumentException("Store ID missing"))
+        val threadRef = db.collection("support_threads").document(tenantId)
+        return try {
+            requireUid()
+            val docs = threadRef.collection("messages").get().await().documents
+            val withImages = docs.filter { !it.getString("imageBase64").isNullOrEmpty() }
+            var cleared = 0
+            withImages.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                for (doc in chunk) {
+                    val currentText = doc.getString("text").orEmpty()
+                    val upd = buildMap<String, Any> {
+                        put("imageBase64", "")
+                        if (currentText.isBlank()) put("text", "[Photo deleted by admin]")
+                    }
+                    batch.update(doc.reference, upd)
+                }
+                batch.commit().await()
+                cleared += chunk.size
+            }
+            val threadSnap = threadRef.get().await()
+            if (threadSnap.exists() && threadSnap.getBoolean("lastHasImage") == true) {
+                threadRef.update(
+                    mapOf(
+                        "lastHasImage" to false,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(cleared)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, threadRef.path)
+            Result.failure(e)
+        }
+    }
+
     // -------------------------------------------------------------
-    // REAL-TIME FIRESTORE FLOWS (OWNER-SCOPED + IN-KOTLIN SORTING)
+    // REAL-TIME FIRESTORE FLOWS (OWNER-SCOPED + BOUNDED WHERE SAFE)
     // -------------------------------------------------------------
     private fun <T> observeTenantCollection(
         tenantId: String,
         collectionName: String,
+        orderByField: String? = null,
+        descending: Boolean = true,
+        limitCount: Long? = null,
         transform: (List<DocumentSnapshot>) -> List<T>
     ): Flow<List<T>> = flow {
         val uid = requireUid()
@@ -3354,10 +3552,20 @@ class FirebaseRepository(
             return@flow
         }
         val path = "tenants/$tenantId/$collectionName"
+        var query: Query = db.collection("tenants").document(tenantId)
+            .collection(collectionName)
+            .whereEqualTo("ownerUid", uid)
+        if (!orderByField.isNullOrBlank()) {
+            query = query.orderBy(
+                orderByField,
+                if (descending) Query.Direction.DESCENDING else Query.Direction.ASCENDING
+            )
+        }
+        if (limitCount != null && limitCount > 0L) {
+            query = query.limit(limitCount)
+        }
         emitAll(
-            db.collection("tenants").document(tenantId)
-                .collection(collectionName)
-                .whereEqualTo("ownerUid", uid)
+            query
                 .snapshots()
                 .map { snapshot -> transform(snapshot.documents) }
                 .catch { error ->
@@ -3385,17 +3593,143 @@ class FirebaseRepository(
             docs.mapNotNull { runCatching { it.toBatchSafe() }.getOrNull() }
         }
 
-    fun listenSales(tenantId: String): Flow<List<Sale>> =
-        observeTenantCollection(tenantId, "sales") { docs ->
+    fun listenSales(tenantId: String, limitCount: Long = 300L): Flow<List<Sale>> =
+        observeTenantCollection(
+            tenantId = tenantId,
+            collectionName = "sales",
+            orderByField = "timestamp",
+            descending = true,
+            limitCount = limitCount
+        ) { docs ->
             docs.mapNotNull { runCatching { it.toSaleSafe() }.getOrNull() }
                 .sortedByDescending { it.timestamp }
         }
 
-    fun listenPurchases(tenantId: String): Flow<List<Purchase>> =
-        observeTenantCollection(tenantId, "purchases") { docs ->
+    fun listenPurchases(tenantId: String, limitCount: Long = 300L): Flow<List<Purchase>> =
+        observeTenantCollection(
+            tenantId = tenantId,
+            collectionName = "purchases",
+            orderByField = "timestamp",
+            descending = true,
+            limitCount = limitCount
+        ) { docs ->
             docs.mapNotNull { runCatching { it.toPurchaseSafe() }.getOrNull() }
                 .sortedByDescending { it.timestamp }
         }
+
+    suspend fun fetchOlderSales(
+        tenantId: String,
+        beforeTimestampMs: Long,
+        limitCount: Long = 300L
+    ): Result<List<Sale>> {
+        return try {
+            val uid = requireUid()
+            if (tenantId.isBlank()) return Result.success(emptyList())
+            var query: Query = db.collection("tenants").document(tenantId)
+                .collection("sales")
+                .whereEqualTo("ownerUid", uid)
+                .orderBy("timestamp", Query.Direction.DESCENDING)
+            if (beforeTimestampMs > 0L) {
+                query = query.startAfter(Timestamp(Date(beforeTimestampMs)))
+            }
+            val docs = query.limit(limitCount.coerceIn(1L, 500L)).get().await().documents
+            Result.success(
+                docs.mapNotNull { runCatching { it.toSaleSafe() }.getOrNull() }
+                    .sortedByDescending { it.timestamp }
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, "tenants/$tenantId/sales/older")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchOlderPurchases(
+        tenantId: String,
+        beforeTimestampMs: Long,
+        limitCount: Long = 300L
+    ): Result<List<Purchase>> {
+        return try {
+            val uid = requireUid()
+            if (tenantId.isBlank()) return Result.success(emptyList())
+            var query: Query = db.collection("tenants").document(tenantId)
+                .collection("purchases")
+                .whereEqualTo("ownerUid", uid)
+                .orderBy("timestamp", Query.Direction.DESCENDING)
+            if (beforeTimestampMs > 0L) {
+                query = query.startAfter(Timestamp(Date(beforeTimestampMs)))
+            }
+            val docs = query.limit(limitCount.coerceIn(1L, 500L)).get().await().documents
+            Result.success(
+                docs.mapNotNull { runCatching { it.toPurchaseSafe() }.getOrNull() }
+                    .sortedByDescending { it.timestamp }
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, "tenants/$tenantId/purchases/older")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchUnpaidSalesForCustomer(
+        tenantId: String,
+        customerId: String,
+        limitCount: Long = 200L
+    ): Result<List<Sale>> {
+        return try {
+            val uid = requireUid()
+            if (tenantId.isBlank() || customerId.isBlank()) return Result.success(emptyList())
+            val docs = db.collection("tenants").document(tenantId)
+                .collection("sales")
+                .whereEqualTo("ownerUid", uid)
+                .whereEqualTo("customerId", customerId)
+                .orderBy("timestamp", Query.Direction.DESCENDING)
+                .limit(limitCount.coerceIn(1L, 500L))
+                .get()
+                .await()
+                .documents
+            val list = docs.mapNotNull { runCatching { it.toSaleSafe() }.getOrNull() }
+                .filter { it.status == "COMPLETED" && (it.totalAmount - it.amountPaid) > 0.01 }
+                .sortedByDescending { it.timestamp }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, "tenants/$tenantId/sales/customer/$customerId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchUnpaidPurchasesForSupplier(
+        tenantId: String,
+        supplierId: String,
+        limitCount: Long = 200L
+    ): Result<List<Purchase>> {
+        return try {
+            val uid = requireUid()
+            if (tenantId.isBlank() || supplierId.isBlank()) return Result.success(emptyList())
+            val docs = db.collection("tenants").document(tenantId)
+                .collection("purchases")
+                .whereEqualTo("ownerUid", uid)
+                .whereEqualTo("supplierId", supplierId)
+                .orderBy("timestamp", Query.Direction.DESCENDING)
+                .limit(limitCount.coerceIn(1L, 500L))
+                .get()
+                .await()
+                .documents
+            val list = docs.mapNotNull { runCatching { it.toPurchaseSafe() }.getOrNull() }
+                .filter { it.outstanding > 0.01 && it.paymentStatus != "PAID" }
+                .sortedByDescending { it.timestamp }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, "tenants/$tenantId/purchases/supplier/$supplierId")
+            Result.failure(e)
+        }
+    }
 
     fun listenCustomers(tenantId: String): Flow<List<Customer>> =
         observeTenantCollection(tenantId, "customers") { docs ->
@@ -3446,11 +3780,16 @@ class FirebaseRepository(
         )
     }
 
-    fun listenAuditLogs(tenantId: String): Flow<List<AuditLog>> =
-        observeTenantCollection(tenantId, "audit_logs") { docs ->
+    fun listenAuditLogs(tenantId: String, limitCount: Long = 100L): Flow<List<AuditLog>> =
+        observeTenantCollection(
+            tenantId = tenantId,
+            collectionName = "audit_logs",
+            orderByField = "timestamp",
+            descending = true,
+            limitCount = limitCount
+        ) { docs ->
             docs.mapNotNull { runCatching { it.toAuditLogSafe() }.getOrNull() }
                 .sortedByDescending { it.timestamp }
-                .take(50)
         }
 
     fun listenCustomerPayments(tenantId: String): Flow<List<CustomerPayment>> =

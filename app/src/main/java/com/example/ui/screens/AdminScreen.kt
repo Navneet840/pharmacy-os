@@ -78,6 +78,9 @@ fun AdminScreen(
     onSaveSubscriptionConfig: (SubscriptionConfig, onSuccess: () -> Unit) -> Unit,
     onApproveProof: (PaymentProofRequest, adminNote: String, overrideDays: Int) -> Unit,
     onRejectProof: (PaymentProofRequest, reason: String) -> Unit,
+    onLoadMoreProofs: () -> Unit = {},
+    onDeleteProofScreenshot: (String) -> Unit = {},
+    onClearAllReviewedScreenshots: () -> Unit = {},
     onSelectTab: (AdminTab) -> Unit,
     onSelectFilter: (AdminFilterTab) -> Unit,
     onSelectStoreSort: (AdminStoreSort) -> Unit,
@@ -91,6 +94,8 @@ fun AdminScreen(
     onCloseSupportChat: () -> Unit = {},
     onSendSupportReply: (tenantId: String, text: String, imageBase64: String, onSuccess: () -> Unit) -> Unit = { _, _, _, _ -> },
     onToggleSupportStatus: (tenantId: String, newStatus: String) -> Unit = { _, _ -> },
+    onDeleteSupportMessagePhoto: (tenantId: String, messageId: String) -> Unit = { _, _ -> },
+    onClearSupportThreadPhotos: (tenantId: String) -> Unit = {},
     onClearSupportError: () -> Unit = {},
     onExportReport: (Context, AdminFilterTab, ExportFormatChoice) -> Unit,
     onExportRevenueReport: (Context, ExportFormatChoice) -> Unit,
@@ -108,6 +113,7 @@ fun AdminScreen(
     var showBillingConfigSheet by remember { mutableStateOf(false) }
     var proofPendingApprove by remember { mutableStateOf<PaymentProofRequest?>(null) }
     var proofPendingReject by remember { mutableStateOf<PaymentProofRequest?>(null) }
+    var confirmClearReviewedScreenshots by remember { mutableStateOf(false) }
 
     val selectedStore = remember(adminUiState.storeDetail?.tenantId, adminUiState.pharmacies) {
         adminUiState.storeDetail?.tenantId?.let { id ->
@@ -336,7 +342,10 @@ fun AdminScreen(
                         onSelectProofStatus = onSelectProofStatus,
                         onSearchQueryChange = onSearchQueryChange,
                         onApprove = { proofPendingApprove = it },
-                        onReject = { proofPendingReject = it }
+                        onReject = { proofPendingReject = it },
+                        onDeleteScreenshot = { onDeleteProofScreenshot(it.id) },
+                        onClearAllReviewed = { confirmClearReviewedScreenshots = true },
+                        onLoadMore = onLoadMoreProofs
                     )
 
                     AdminTab.REVENUE -> AdminRevenueTabContent(
@@ -591,7 +600,38 @@ fun AdminScreen(
             onToggleStatus = { nextStatus ->
                 onToggleSupportStatus(activeTid, nextStatus)
             },
+            onDeleteMessagePhoto = { msgId ->
+                onDeleteSupportMessagePhoto(activeTid, msgId)
+            },
+            onClearAllPhotos = {
+                onClearSupportThreadPhotos(activeTid)
+            },
             onClearError = onClearSupportError
+        )
+    }
+
+    if (confirmClearReviewedScreenshots) {
+        MinimalDialog(
+            title = "Clear Reviewed Screenshots?",
+            subtitle = "Permanently deletes Base64 images from all Approved and Rejected payment proofs (up to 100 per status per tap). Pending proofs, amounts, and UTRs stay untouched.",
+            icon = Icons.Outlined.DeleteSweep,
+            iconTint = Error,
+            iconBackground = ErrorBg,
+            onDismiss = { confirmClearReviewedScreenshots = false },
+            actions = {
+                MinimalActionRow(
+                    primaryLabel = "Clear Images",
+                    primaryDestructive = true,
+                    primaryLoading = adminUiState.isActionLoading,
+                    onPrimary = {
+                        FeedbackEngine.removeItem()
+                        onClearAllReviewedScreenshots()
+                        confirmClearReviewedScreenshots = false
+                    },
+                    onSecondary = { confirmClearReviewedScreenshots = false },
+                    primaryTestTag = "admin_confirm_clear_reviewed_screenshots_btn"
+                )
+            }
         )
     }
 }
@@ -1117,7 +1157,10 @@ private fun AdminProofsTabContent(
     onSelectProofStatus: (ProofStatusFilter) -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onApprove: (PaymentProofRequest) -> Unit,
-    onReject: (PaymentProofRequest) -> Unit
+    onReject: (PaymentProofRequest) -> Unit,
+    onDeleteScreenshot: (PaymentProofRequest) -> Unit,
+    onClearAllReviewed: () -> Unit,
+    onLoadMore: () -> Unit
 ) {
     val proofs = adminUiState.filteredProofs
 
@@ -1158,11 +1201,11 @@ private fun AdminProofsTabContent(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     ProofStatusFilter.entries.forEach { statusOpt ->
-                        val count = when (statusOpt) {
-                            ProofStatusFilter.PENDING -> adminUiState.pendingProofCount
-                            ProofStatusFilter.APPROVED -> adminUiState.approvedProofCount
-                            ProofStatusFilter.REJECTED -> adminUiState.rejectedProofCount
-                            ProofStatusFilter.ALL -> adminUiState.paymentProofs.size
+                        val countLabel = when (statusOpt) {
+                            ProofStatusFilter.PENDING -> adminUiState.pendingProofCount.toString()
+                            ProofStatusFilter.APPROVED -> adminUiState.approvedProofCount?.toString() ?: "—"
+                            ProofStatusFilter.REJECTED -> adminUiState.rejectedProofCount?.toString() ?: "—"
+                            ProofStatusFilter.ALL -> adminUiState.allProofCount?.toString() ?: "—"
                         }
                         FilterChip(
                             selected = adminUiState.proofStatusFilter == statusOpt,
@@ -1170,15 +1213,44 @@ private fun AdminProofsTabContent(
                                 FeedbackEngine.tap()
                                 onSelectProofStatus(statusOpt)
                             },
-                            label = { Text("${statusOpt.label} ($count)") },
+                            label = { Text("${statusOpt.label} ($countLabel)") },
                             modifier = Modifier.testTag("admin_proof_filter_${statusOpt.name.lowercase()}")
                         )
                     }
                 }
+
+                if (adminUiState.proofStatusFilter != ProofStatusFilter.PENDING) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                FeedbackEngine.tick()
+                                onClearAllReviewed()
+                            },
+                            enabled = !adminUiState.isActionLoading,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Error),
+                            border = BorderStroke(1.dp, Error.copy(alpha = 0.45f)),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("admin_clear_reviewed_screenshots_btn")
+                        ) {
+                            Icon(Icons.Outlined.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Clear Reviewed Screenshots", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+
+                if (adminUiState.isLoadingProofs) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Primary)
+                }
             }
         }
 
-        if (proofs.isEmpty()) {
+        if (proofs.isEmpty() && !adminUiState.isLoadingProofs) {
             item {
                 PharmacyEmptyStateCard(
                     icon = Icons.Outlined.ReceiptLong,
@@ -1192,8 +1264,31 @@ private fun AdminProofsTabContent(
                     proof = proof,
                     isActionLoading = adminUiState.isActionLoading,
                     onApprove = { onApprove(proof) },
-                    onReject = { onReject(proof) }
+                    onReject = { onReject(proof) },
+                    onDeleteScreenshot = { onDeleteScreenshot(proof) }
                 )
+            }
+
+            if (adminUiState.proofStatusFilter != ProofStatusFilter.PENDING && adminUiState.hasMoreReviewedProofs) {
+                item {
+                    OutlinedButton(
+                        onClick = {
+                            FeedbackEngine.tap()
+                            onLoadMore()
+                        },
+                        enabled = !adminUiState.isLoadingProofs,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("admin_load_more_proofs_btn")
+                    ) {
+                        Text(
+                            if (adminUiState.isLoadingProofs) "Loading..." else "Load Older Proofs",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                }
             }
         }
     }

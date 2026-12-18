@@ -81,6 +81,10 @@ data class AdminUiState(
     val pharmacies: List<AdminPharmacySummary> = emptyList(),
     val subscriptionConfig: SubscriptionConfig = SubscriptionConfig(),
     val paymentProofs: List<PaymentProofRequest> = emptyList(),
+    val proofCounts: Map<String, Int> = emptyMap(),
+    val isLoadingProofs: Boolean = false,
+    val hasMoreReviewedProofs: Boolean = false,
+    val loadedProofTabs: Set<ProofStatusFilter> = setOf(ProofStatusFilter.PENDING),
     val allSubscriptionPayments: List<SubscriptionPayment> = emptyList(),
     val monthlyRevenueBuckets: List<MonthlyRevenueBucket> = emptyList(),
     val selectedFilter: AdminFilterTab = AdminFilterTab.ALL,
@@ -105,13 +109,25 @@ data class AdminUiState(
         }
 
     val pendingProofCount: Int
-        get() = paymentProofs.count { it.status == "PENDING" }
+        get() = proofCounts["PENDING"]?.takeIf { it >= 0 } ?: paymentProofs.count { it.status == "PENDING" }
 
-    val approvedProofCount: Int
-        get() = paymentProofs.count { it.status == "APPROVED" }
+    val approvedProofCount: Int?
+        get() = proofCounts["APPROVED"]?.takeIf { it >= 0 }
+            ?: if (loadedProofTabs.contains(ProofStatusFilter.APPROVED) || loadedProofTabs.contains(ProofStatusFilter.ALL)) {
+                paymentProofs.count { it.status == "APPROVED" }
+            } else null
 
-    val rejectedProofCount: Int
-        get() = paymentProofs.count { it.status == "REJECTED" }
+    val rejectedProofCount: Int?
+        get() = proofCounts["REJECTED"]?.takeIf { it >= 0 }
+            ?: if (loadedProofTabs.contains(ProofStatusFilter.REJECTED) || loadedProofTabs.contains(ProofStatusFilter.ALL)) {
+                paymentProofs.count { it.status == "REJECTED" }
+            } else null
+
+    val allProofCount: Int?
+        get() = proofCounts["ALL"]?.takeIf { it >= 0 }
+            ?: if (loadedProofTabs.contains(ProofStatusFilter.ALL)) {
+                paymentProofs.size
+            } else null
 
     val filteredProofs: List<PaymentProofRequest>
         get() {
@@ -323,12 +339,13 @@ class AdminViewModel(
 
         _uiState.value = current.copy(isLoading = true, errorMessage = null)
         viewModelScope.launch {
-            val (pharmaciesResult, configResult, proofsResult, paymentsResult) = coroutineScope {
+            val (pharmaciesResult, configResult, proofsResult, paymentsResult, countsResult) = coroutineScope {
                 val p = async { repo.fetchAdminPharmacies(isPlatformAdmin) }
                 val c = async { repo.fetchSubscriptionConfig() }
-                val pr = async { repo.fetchAllPaymentProofs(isPlatformAdmin) }
+                val pr = async { repo.fetchPendingPaymentProofs(isPlatformAdmin) }
                 val pay = async { repo.fetchAllSubscriptionPayments(isPlatformAdmin) }
-                listOf(p.await(), c.await(), pr.await(), pay.await())
+                val cnt = async { repo.fetchPaymentProofCounts(isPlatformAdmin) }
+                listOf(p.await(), c.await(), pr.await(), pay.await(), cnt.await())
             }
 
             @Suppress("UNCHECKED_CAST")
@@ -339,12 +356,26 @@ class AdminViewModel(
             val prRes = proofsResult as Result<List<PaymentProofRequest>>
             @Suppress("UNCHECKED_CAST")
             val payRes = paymentsResult as Result<List<SubscriptionPayment>>
+            @Suppress("UNCHECKED_CAST")
+            val cntRes = countsResult as Result<Map<String, Int>>
 
             if (pRes.isSuccess) {
                 val loadedPharmacies = pRes.getOrNull().orEmpty()
                 val loadedConfig = cRes.getOrNull() ?: _uiState.value.subscriptionConfig
-                val loadedProofs = prRes.getOrNull() ?: _uiState.value.paymentProofs
+                val loadedPending = prRes.getOrNull()
+                val mergedProofs = if (loadedPending != null) {
+                    val existingReviewed = _uiState.value.paymentProofs.filter { it.status != "PENDING" }
+                    (loadedPending + existingReviewed)
+                        .distinctBy { it.id }
+                        .sortedWith(
+                            compareBy<PaymentProofRequest> { if (it.status == "PENDING") 0 else 1 }
+                                .thenByDescending { it.submittedAt }
+                        )
+                } else {
+                    _uiState.value.paymentProofs
+                }
                 val loadedPayments = payRes.getOrNull() ?: _uiState.value.allSubscriptionPayments
+                val loadedCounts = cntRes.getOrNull() ?: _uiState.value.proofCounts
                 val computedStats = repo.computeAdminStats(loadedPharmacies, loadedPayments)
                 val buckets = buildSixMonthBuckets(loadedPayments)
                 _uiState.value = _uiState.value.copy(
@@ -354,7 +385,8 @@ class AdminViewModel(
                     stats = computedStats,
                     pharmacies = loadedPharmacies,
                     subscriptionConfig = loadedConfig,
-                    paymentProofs = loadedProofs,
+                    paymentProofs = mergedProofs,
+                    proofCounts = loadedCounts,
                     allSubscriptionPayments = loadedPayments,
                     monthlyRevenueBuckets = buckets
                 )
@@ -430,6 +462,101 @@ class AdminViewModel(
 
     fun setProofStatusFilter(filter: ProofStatusFilter) {
         _uiState.value = _uiState.value.copy(proofStatusFilter = filter)
+        if (filter != ProofStatusFilter.PENDING && !_uiState.value.loadedProofTabs.contains(filter)) {
+            loadProofTab(filter, loadMore = false)
+        }
+    }
+
+    fun loadProofTab(filter: ProofStatusFilter = _uiState.value.proofStatusFilter, loadMore: Boolean = false) {
+        if (!isPlatformAdmin || _uiState.value.isLoadingProofs) return
+        val statusArg = when (filter) {
+            ProofStatusFilter.PENDING -> "PENDING"
+            ProofStatusFilter.APPROVED -> "APPROVED"
+            ProofStatusFilter.REJECTED -> "REJECTED"
+            ProofStatusFilter.ALL -> "ALL"
+        }
+        val beforeMs = if (loadMore) {
+            val pool = when (filter) {
+                ProofStatusFilter.PENDING -> _uiState.value.paymentProofs.filter { it.status == "PENDING" }
+                ProofStatusFilter.APPROVED -> _uiState.value.paymentProofs.filter { it.status == "APPROVED" }
+                ProofStatusFilter.REJECTED -> _uiState.value.paymentProofs.filter { it.status == "REJECTED" }
+                ProofStatusFilter.ALL -> _uiState.value.paymentProofs
+            }
+            pool.minOfOrNull { it.submittedAt }?.takeIf { it > 0L }
+        } else null
+
+        _uiState.value = _uiState.value.copy(isLoadingProofs = true, errorMessage = null)
+        viewModelScope.launch {
+            val res = repo.fetchReviewedPaymentProofs(
+                isAdmin = isPlatformAdmin,
+                status = statusArg,
+                beforeSubmittedAtMs = beforeMs,
+                limitCount = 30L
+            )
+            res.onSuccess { fetched ->
+                val merged = (_uiState.value.paymentProofs + fetched)
+                    .distinctBy { it.id }
+                    .sortedWith(
+                        compareBy<PaymentProofRequest> { if (it.status == "PENDING") 0 else 1 }
+                            .thenByDescending { it.submittedAt }
+                    )
+                _uiState.value = _uiState.value.copy(
+                    isLoadingProofs = false,
+                    paymentProofs = merged,
+                    loadedProofTabs = _uiState.value.loadedProofTabs + filter,
+                    hasMoreReviewedProofs = fetched.size >= 30
+                )
+            }.onFailure { e ->
+                _uiState.value = _uiState.value.copy(
+                    isLoadingProofs = false,
+                    errorMessage = e.cause?.localizedMessage ?: e.localizedMessage ?: "Failed to load payment proofs"
+                )
+            }
+        }
+    }
+
+    fun deleteProofScreenshot(proofId: String) {
+        _uiState.value = _uiState.value.copy(isActionLoading = true, errorMessage = null, successMessage = null)
+        viewModelScope.launch {
+            val res = repo.clearPaymentProofScreenshot(proofId)
+            res.onSuccess {
+                val updated = _uiState.value.paymentProofs.map { item ->
+                    if (item.id == proofId) item.copy(screenshotBase64 = "") else item
+                }
+                _uiState.value = _uiState.value.copy(
+                    isActionLoading = false,
+                    paymentProofs = updated,
+                    successMessage = "Payment screenshot permanently deleted"
+                )
+            }.onFailure { e ->
+                _uiState.value = _uiState.value.copy(
+                    isActionLoading = false,
+                    errorMessage = e.cause?.localizedMessage ?: e.localizedMessage ?: "Failed to delete screenshot"
+                )
+            }
+        }
+    }
+
+    fun clearAllReviewedScreenshots() {
+        _uiState.value = _uiState.value.copy(isActionLoading = true, errorMessage = null, successMessage = null)
+        viewModelScope.launch {
+            val res = repo.clearAllReviewedPaymentProofScreenshots(isPlatformAdmin)
+            res.onSuccess { count ->
+                val updated = _uiState.value.paymentProofs.map { item ->
+                    if (item.status != "PENDING") item.copy(screenshotBase64 = "") else item
+                }
+                _uiState.value = _uiState.value.copy(
+                    isActionLoading = false,
+                    paymentProofs = updated,
+                    successMessage = if (count > 0) "Deleted $count reviewed payment screenshot(s)" else "No reviewed screenshots left to delete"
+                )
+            }.onFailure { e ->
+                _uiState.value = _uiState.value.copy(
+                    isActionLoading = false,
+                    errorMessage = e.cause?.localizedMessage ?: e.localizedMessage ?: "Failed to clear reviewed screenshots"
+                )
+            }
+        }
     }
 
     fun setRevenueMonthFilter(monthKey: String) {
@@ -509,9 +636,14 @@ class AdminViewModel(
                     timestamp = now
                 )
                 val updatedPayments = listOf(syntheticPayment) + _uiState.value.allSubscriptionPayments
+                val nextCounts = _uiState.value.proofCounts.toMutableMap().apply {
+                    if (containsKey("PENDING")) put("PENDING", ((get("PENDING") ?: 1) - 1).coerceAtLeast(0))
+                    if (containsKey("APPROVED")) put("APPROVED", (get("APPROVED") ?: 0) + 1)
+                }
                 _uiState.value = _uiState.value.copy(
                     isActionLoading = false,
                     paymentProofs = updatedProofs,
+                    proofCounts = nextCounts,
                     pharmacies = updatedPharmacies,
                     allSubscriptionPayments = updatedPayments,
                     monthlyRevenueBuckets = buildSixMonthBuckets(updatedPayments),
@@ -548,9 +680,14 @@ class AdminViewModel(
                     compareBy<PaymentProofRequest> { if (it.status == "PENDING") 0 else 1 }
                         .thenByDescending { it.submittedAt }
                 )
+                val nextCounts = _uiState.value.proofCounts.toMutableMap().apply {
+                    if (containsKey("PENDING")) put("PENDING", ((get("PENDING") ?: 1) - 1).coerceAtLeast(0))
+                    if (containsKey("REJECTED")) put("REJECTED", (get("REJECTED") ?: 0) + 1)
+                }
                 _uiState.value = _uiState.value.copy(
                     isActionLoading = false,
                     paymentProofs = updatedProofs,
+                    proofCounts = nextCounts,
                     successMessage = "Marked ${proof.storeName}'s proof as rejected"
                 )
             }.onFailure { e ->
@@ -940,6 +1077,54 @@ class AdminViewModel(
         _uiState.value = _uiState.value.copy(
             supportSendState = _uiState.value.supportSendState.copy(errorMessage = null)
         )
+    }
+
+    fun deleteSupportMessagePhoto(tenantId: String, messageId: String) {
+        viewModelScope.launch {
+            val res = repo.clearSupportMessagePhoto(tenantId, messageId)
+            res.onSuccess {
+                val updatedMsgs = _uiState.value.activeSupportMessages.map { msg ->
+                    if (msg.id == messageId) {
+                        msg.copy(
+                            imageBase64 = "",
+                            text = msg.text.ifBlank { "[Photo deleted by admin]" }
+                        )
+                    } else msg
+                }
+                _uiState.value = _uiState.value.copy(
+                    activeSupportMessages = updatedMsgs,
+                    successMessage = "Support photo permanently deleted"
+                )
+            }.onFailure { e ->
+                _uiState.value = _uiState.value.copy(
+                    errorMessage = e.cause?.localizedMessage ?: e.localizedMessage ?: "Failed to delete support photo"
+                )
+            }
+        }
+    }
+
+    fun clearSupportThreadPhotos(tenantId: String) {
+        viewModelScope.launch {
+            val res = repo.clearSupportThreadPhotos(tenantId)
+            res.onSuccess { count ->
+                val updatedMsgs = _uiState.value.activeSupportMessages.map { msg ->
+                    if (msg.imageBase64.isNotBlank()) {
+                        msg.copy(
+                            imageBase64 = "",
+                            text = msg.text.ifBlank { "[Photo deleted by admin]" }
+                        )
+                    } else msg
+                }
+                _uiState.value = _uiState.value.copy(
+                    activeSupportMessages = updatedMsgs,
+                    successMessage = if (count > 0) "Deleted $count photo(s) from this chat" else "No photos left in this chat"
+                )
+            }.onFailure { e ->
+                _uiState.value = _uiState.value.copy(
+                    errorMessage = e.cause?.localizedMessage ?: e.localizedMessage ?: "Failed to clear chat photos"
+                )
+            }
+        }
     }
 
     fun clearExportResults() {
