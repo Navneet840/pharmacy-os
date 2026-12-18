@@ -62,8 +62,12 @@ const DesktopShowcaseHero: React.FC = () => {
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-mineral-primary-dark font-extrabold text-base shadow-sm">
-              Rx
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white p-1 shadow-sm">
+              <img
+                src="/pharmacy-os-logo.png"
+                alt="PharmacyOS Logo"
+                className="h-full w-full object-contain"
+              />
             </div>
             <div>
               <div className="text-base font-extrabold tracking-tight leading-none">PharmacyOS</div>

@@ -750,20 +750,6 @@ fun MainAppContent(
                                         accountTotalDue = maxOf(due, acctDue)
                                     )
                                 }
-                            },
-                            onCollectCustomerDue = { cust, effDue ->
-                                if (effDue >= 0.01) {
-                                    invoiceSettleTarget = InvoiceSettleTarget(
-                                        kind = InvoiceKind.SALE,
-                                        docId = "",
-                                        invoiceNumber = "All Open Dues",
-                                        partyId = cust.id,
-                                        partyName = cust.name.ifBlank { "Walk-in Customer" },
-                                        partyPhone = cust.phone,
-                                        outstanding = effDue,
-                                        accountTotalDue = effDue
-                                    )
-                                }
                             }
                         )
                     }

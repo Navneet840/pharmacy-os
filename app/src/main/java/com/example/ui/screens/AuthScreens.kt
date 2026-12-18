@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.util.Log
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -19,8 +20,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -175,20 +178,21 @@ fun GoogleSignInScreen(
         verticalArrangement = Arrangement.Center
     ) {
         Surface(
-            color = Primary,
+            color = Surface,
             shape = RoundedCornerShape(22.dp),
-            border = BorderStroke(1.5.dp, HeroBorder),
-            shadowElevation = 6.dp,
-            modifier = Modifier.size(76.dp)
+            border = BorderStroke(1.25.dp, Outline),
+            shadowElevation = 4.dp,
+            modifier = Modifier.size(84.dp)
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Filled.LocalPharmacy,
-                    contentDescription = "PharmacyOS",
-                    tint = OnPrimary,
-                    modifier = Modifier.size(40.dp)
-                )
-            }
+            Image(
+                painter = painterResource(id = R.drawable.pharmacy_os_logo),
+                contentDescription = "PharmacyOS Logo",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(6.dp)
+                    .testTag("auth_brand_logo")
+            )
         }
 
         Spacer(modifier = Modifier.height(16.dp))

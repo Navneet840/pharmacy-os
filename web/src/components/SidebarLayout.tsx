@@ -215,8 +215,12 @@ export const SidebarLayout: React.FC<SidebarLayoutProps> = ({
       <div className={`border-b border-mineral-outline-subtle ${isRail ? 'px-2.5 py-3.5' : 'px-4 py-4'}`}>
         <div className={`flex items-center ${isRail ? 'justify-center' : 'justify-between gap-2'}`}>
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-mineral-hero-start to-mineral-hero-end text-sm font-extrabold text-white shadow-sm">
-              Rx
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-mineral-outline bg-white p-0.5 shadow-sm">
+              <img
+                src="/pharmacy-os-logo.png"
+                alt="PharmacyOS Logo"
+                className="h-full w-full object-contain"
+              />
             </div>
             {!isRail ? (
               <div className="min-w-0">
